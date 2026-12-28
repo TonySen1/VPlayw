@@ -2,6 +2,8 @@
 
 # VPlayw
 
+中文 | [English](README.en.md)
+
 轻量级单容器自托管流媒体服务器（Rust + React + FFmpeg + SQLite），致敬 Plex 影院体验，原生支持 `linux/amd64` 与 `linux/arm64`。
 
 <p align="center">
