@@ -604,6 +604,7 @@ fn inspect(
                 "-format_whitelist",
                 FORMATS,
                 "-show_streams",
+                "-show_chapters",
                 "-show_format",
                 "-of",
                 "json",
@@ -635,6 +636,9 @@ fn inspect(
     let f = &info["format"];
     let duration = strval(&f["duration"]).parse::<f64>().unwrap_or_default();
     m["duration"] = json!(duration);
+    if matches!(kind, "movie" | "tv") {
+        m["chapters"] = chapters::parse(&info, duration);
+    }
     m["bitrate"] = json!(strval(&f["bit_rate"]).parse::<u64>().unwrap_or_default());
     if kind == "music" {
         let tags = &f["tags"];
@@ -811,7 +815,7 @@ fn sync_one(
     }
     let filename = p.to_string_lossy();
     let id = num(&l["id"]);
-    let mut stamp = format!("v7:{}", setting(c, "revision")?);
+    let mut stamp = format!("v8:{}", setting(c, "revision")?);
     for file in std::iter::once(&p).chain(&side) {
         let meta = file.metadata()?;
         stamp.push_str(&format!("{file:?}{}{:?}", meta.len(), meta.modified()?));
@@ -923,6 +927,7 @@ fn scan(
         })?;
     }
     trickplay::clean(&c)?;
+    chapters::clean(&c)?;
     let active = active_art(&c)?;
     for e in fs::read_dir("/config/art")?.flatten() {
         let name = e.file_name();

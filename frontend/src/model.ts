@@ -5,7 +5,18 @@ export const kinds: Record<Kind, string> = {
   music: "音乐",
   photo: "照片",
 };
+export type Chapter = { start: number; end: number; title: string };
+
+export function chapterAt(chapters: Chapter[], time: number) {
+  for (let i = chapters.length - 1; i >= 0; i--) {
+    const { start, end } = chapters[i];
+    if (time >= start) return end <= start || time < end ? i : -1;
+  }
+  return -1;
+}
+
 export type Media = {
+  chapters?: Chapter[];
   members?: number[];
   total?: number;
   unseen?: number;
@@ -137,6 +148,8 @@ export const clock = (s: number) =>
     .slice(s >= 3600 ? 0 : 1)
     .map((n) => String(n || 0).padStart(2, "0"))
     .join(":");
+export const chapterTime = (seconds: number) =>
+  clock(seconds).replace(/^0/, "");
 export function parseFrameTime(raw: string, duration = 0): number | null {
   const text = raw.trim().replace(/：/g, ":");
   if (!text) return null;
@@ -233,6 +246,18 @@ export function playerQualities(quality: string, compatible: boolean) {
   return quality === "direct" || compatible
     ? ["direct", ...streamQualities]
     : streamQualities;
+}
+
+export function initialQuality(
+  m: Media,
+  preferred: string,
+  fallback: string,
+  sub: number,
+) {
+  if (m.kind === "music" || m.kind === "photo") return "direct";
+  if (preferred !== "auto" && preferred !== "direct") return preferred;
+  if (!canDirect(m)) return fallback;
+  return m.subs[sub]?.bitmap ? "original" : "direct";
 }
 
 export function canDirect(
@@ -422,6 +447,105 @@ export function preferredSubtitle(subs: Media["subs"], language: string) {
   const ext = subs.findIndex((x) => x.external && matches(x));
   return ext >= 0 ? ext : subs.findIndex(matches);
 }
+type SubtitleChoice = {
+  id: number;
+  series?: string;
+  track: "off" | Media["subs"][number];
+};
+
+function seriesKey(m: Media) {
+  const show = m.show?.trim();
+  return m.kind === "tv" && show ? m.lib + ":" + show : undefined;
+}
+
+// Newest first. The latest selection in a series also serves as its default.
+function subtitleHistory(): SubtitleChoice[] {
+  try {
+    const data = JSON.parse(localStorage.getItem("vp.subs") || "[]");
+    if (Array.isArray(data))
+      return data
+        .slice(0, 200)
+        .filter(
+          (entry) =>
+            Number.isInteger(entry?.id) &&
+            (entry.track === "off" || typeof entry.track?.label === "string"),
+        );
+  } catch {
+    // Storage can be disabled or contain malformed JSON.
+  }
+  return [];
+}
+
+export function rememberSubtitle(m: Media, index: number) {
+  const track = m.subs[index];
+  if (index !== -1 && !track) return;
+  const choice: SubtitleChoice = {
+    id: m.id,
+    series: seriesKey(m),
+    track:
+      index === -1
+        ? "off"
+        : {
+            label: track.label,
+            external: track.external,
+            bitmap: track.bitmap,
+            sub_index: track.sub_index,
+          },
+  };
+  const history = subtitleHistory().filter((entry) => entry.id !== m.id);
+  try {
+    localStorage.setItem(
+      "vp.subs",
+      JSON.stringify([choice, ...history].slice(0, 200)),
+    );
+  } catch {
+    // Quota and privacy restrictions must not interrupt playback.
+  }
+}
+
+function episodeLabel(label: string) {
+  return label
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/s\d+e\d+|第\s*\d+\s*集|\d+/g, "#")
+    .replace(/\.(srt|smi|sami|vtt|ass|ssa)$/, "");
+}
+
+export function restoredSubtitle(m: Media, language: string) {
+  const history = subtitleHistory();
+  const series = seriesKey(m);
+  const saved =
+    history.find((entry) => entry.id === m.id) ??
+    (series ? history.find((entry) => entry.series === series) : undefined);
+  const track = saved?.track;
+  if (track === "off") return -1;
+  if (track) {
+    const candidates = m.subs.filter(
+      (s) => !!s.external === !!track.external && !!s.bitmap === !!track.bitmap,
+    );
+    const same = candidates.filter((s) => s.label === track.label);
+    const exact = same.find((s) => s.sub_index === track.sub_index) ?? same[0];
+    if (exact) return m.subs.indexOf(exact);
+    if (track.external && saved.id !== m.id) {
+      const label = episodeLabel(track.label);
+      const related = candidates.find((s) => episodeLabel(s.label) === label);
+      if (related) return m.subs.indexOf(related);
+      // Episode titles can change the whole filename. Match the saved language
+      // before considering an unlabelled, single external track.
+      const lang = ["zh", "en"].find(
+        (code) => preferredSubtitle([track], code) === 0,
+      );
+      if (lang) {
+        const match = preferredSubtitle(candidates, lang);
+        if (match >= 0) return m.subs.indexOf(candidates[match]);
+      } else if (candidates.length === 1) {
+        return m.subs.indexOf(candidates[0]);
+      }
+    }
+  }
+  return preferredSubtitle(m.subs, language);
+}
+
 export function home(items: Media[]) {
   const recent = [...items].sort((a, b) => b.updated - a.updated);
   const seen = new Set<string>(),
@@ -457,6 +581,8 @@ export const defaults = {
 export type Prefs = typeof defaults;
 function normalizePreferences(value: Partial<Prefs>): Prefs {
   const prefs = { ...defaults, ...value };
+  if (!["auto", "direct", ...streamQualities].includes(prefs.quality))
+    prefs.quality = defaults.quality;
   prefs.volume = Number.isFinite(prefs.volume)
     ? Math.max(0, Math.min(100, Math.round(prefs.volume)))
     : defaults.volume;

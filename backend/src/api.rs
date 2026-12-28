@@ -494,6 +494,12 @@ pub fn handle(app: App, op: String, h: HeaderMap, v: V) -> Result<Response> {
             drop(c);
             out = crate::metadata::extract_frame(&path, duration, &v)?;
         }
+        "chapters" => {
+            let (file, m) = media(&c, &u, id)?;
+            let key = trickplay::key(&c, id)?;
+            drop(c);
+            out = chapters::list(&file, &m, &key)?.list;
+        }
         "trickplay" => out = trickplay::request(&c, &u, id)?,
         "previewStats" => {
             u.require_admin()?;

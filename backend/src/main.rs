@@ -1,5 +1,6 @@
 mod backup;
 mod browse;
+mod chapters;
 mod metadata;
 mod settings;
 mod trickplay;
@@ -171,6 +172,7 @@ async fn main() -> Result<()> {
                 .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024)),
         )
         .route("/preview/{id}/{key}", get(trickplay::image))
+        .route("/chapter/{id}/{index}", get(chapters::image))
         .route("/asset/avatar/{user_id}", get(play::avatar))
         .route("/asset/{id}/local/{idx}", get(play::local))
         .route("/asset/{id}/{name}", get(play::asset))

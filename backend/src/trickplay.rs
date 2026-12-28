@@ -25,7 +25,7 @@ static WORK: LazyLock<mpsc::SyncSender<Job>> = LazyLock::new(|| {
     });
     tx
 });
-fn key(c: &Connection, id: i64) -> Result<String> {
+pub(super) fn key(c: &Connection, id: i64) -> Result<String> {
     let (path, stamp): (String, String) =
         c.query_row("select path,stamp from media where id=?", [id], |r| {
             Ok((r.get(0)?, r.get(1)?))

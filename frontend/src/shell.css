@@ -1477,6 +1477,122 @@ article:is(:hover, :focus-within) .poster:after {
 .settingsPage footer button:not(.gold):hover {
   background: #ffffff20;
 }
+.cinema .controls:has(.chapterBar) {
+  z-index: 2;
+  background: #191b20f5;
+}
+.chapterBar {
+  position: absolute;
+  inset: auto 0 100%;
+  background: #191b20f5;
+  padding: 0 3% 14px;
+  box-shadow: 0 -10px 32px #0003;
+  font-size: 14px;
+}
+.chapterHead {
+  display: flex;
+  align-items: center;
+  padding: 4px 0;
+}
+.chapterHead strong {
+  margin-right: auto;
+}
+.chapterHead button {
+  width: 42px;
+  padding: 0;
+}
+.chapterRow {
+  display: flex;
+  gap: clamp(12px, 1.2vw, 24px);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  padding: 4px;
+}
+.cinema .controls .chapterCard {
+  flex: 0 0 clamp(132px, 12vw, 220px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  text-align: left;
+  font-size: 13px;
+  scroll-snap-align: start;
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  min-width: 0;
+}
+.chapterStill {
+  display: block;
+  aspect-ratio: 16 / 9;
+  background: #0c0d10;
+  margin-bottom: 6px;
+  outline: 2px solid transparent;
+}
+.chapterStill img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.chapterStill img[hidden] {
+  display: none;
+}
+.chapterCard:hover .chapterStill {
+  outline-color: #fff9;
+}
+.chapterCard[aria-current] .chapterStill {
+  outline-color: var(--accent);
+}
+.chapterCard small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.chapterCard span,
+.chapterHint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chapterHint {
+  display: block;
+  max-width: 160px;
+  font-size: 13px;
+}
+.chapterTick {
+  position: absolute;
+  pointer-events: none;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 8px;
+  background: #16171add;
+  box-shadow: 1px 0 #fffa;
+  z-index: 1;
+}
+@media (max-height: 480px) {
+  .cinema .controls:has(.chapterBar) {
+    padding-block: 4px;
+  }
+  .cinema .controls .chapterCard {
+    flex-basis: 120px;
+  }
+  .chapterBar {
+    padding-bottom: 4px;
+  }
+  .chapterHead {
+    padding: 0;
+  }
+}
+@media (max-height: 300px) {
+  .cinema .controls .chapterCard {
+    flex-basis: 100px;
+    line-height: 1.25;
+  }
+  .chapterStill {
+    margin-bottom: 2px;
+  }
+}
 .timeline {
   position: relative;
   flex: 1;

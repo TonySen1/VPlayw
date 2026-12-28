@@ -12,12 +12,34 @@ import {
   deviceName,
   remaining,
   clock,
+  chapterAt,
+  chapterTime,
   parseFrameTime,
   randomFrameTime,
   home,
   resumeEpisode,
   preferredSubtitle,
+  initialQuality,
+  rememberSubtitle,
+  restoredSubtitle,
 } from "../src/model.ts";
+test("chapter boundaries, gaps and compact timestamps", () => {
+  const chapters = [
+    { start: 1, end: 209 },
+    { start: 209, end: 300 },
+    { start: 312, end: 400 },
+  ];
+  assert.equal(chapterAt([], 1), -1);
+  assert.equal(chapterAt(chapters, 0), -1);
+  assert.equal(chapterAt(chapters, 208.99), 0);
+  assert.equal(chapterAt(chapters, 209), 1);
+  assert.equal(chapterAt(chapters, 300), -1);
+  assert.equal(chapterAt(chapters, 312), 2);
+  assert.equal(chapterAt(chapters, 400), -1);
+  assert.equal(chapterTime(1.8), "0:01");
+  assert.equal(chapterTime(209), "3:29");
+  assert.equal(chapterTime(3661), "1:01:01");
+});
 test("SAMI decoding, clear cues and final cue duration", () => {
   const raw =
     "<SYNC Start='500'><P><font>中文<BR>字幕<sync start=2100><p>&nbsp;";
@@ -248,12 +270,12 @@ test("subtitle locale variants and disabled bitmap", () => {
 });
 import { defaults, preferences, savePreferences } from "../src/model.ts";
 
-test("player volume, mute and settings share vp.web across sessions", (t) => {
+function mockStorage(t) {
   const descriptor = Object.getOwnPropertyDescriptor(
     globalThis,
     "localStorage",
   );
-  const storage = new Map([["vp.web", '{"quality":"720p","volume":42}']]);
+  const storage = new Map();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: {
@@ -266,6 +288,108 @@ test("player volume, mute and settings share vp.web across sessions", (t) => {
       Object.defineProperty(globalThis, "localStorage", descriptor);
     else delete globalThis.localStorage;
   });
+  return storage;
+}
+
+const movie = {
+  id: 1,
+  lib: 3,
+  kind: "movie",
+  ext: "mkv",
+  subs: [
+    { label: "English", sub_index: 0 },
+    { label: "中文", sub_index: 1 },
+    { label: "中文", sub_index: 2, bitmap: true },
+  ],
+};
+
+test("quality, speed and size persist while incompatible direct fallback stays temporary", (t) => {
+  const storage = mockStorage(t);
+  for (const quality of ["auto", "direct", ...streamQualities]) {
+    savePreferences({ ...defaults, quality, speed: 1.5, subsize: "大" });
+    assert.equal(preferences().quality, quality);
+    assert.equal(preferences().speed, 1.5);
+    assert.equal(preferences().subsize, "大");
+  }
+  savePreferences({ ...defaults, quality: "direct" });
+  for (const item of [movie, { ...movie, ext: "mp4", hdr: true }])
+    assert.equal(
+      initialQuality(item, preferences().quality, "1440p", -1),
+      "1440p",
+    );
+  assert.equal(preferences().quality, "direct");
+  assert.equal(initialQuality(movie, "720p", "original", -1), "720p");
+  storage.set("vp.web", '{"quality":"bogus"}');
+  assert.equal(preferences().quality, "auto");
+});
+
+test("subtitle choices follow track identity, ignore local uploads and remember off", (t) => {
+  mockStorage(t);
+  assert.equal(restoredSubtitle(movie, "zh"), 1);
+  rememberSubtitle(movie, 2);
+  rememberSubtitle(movie, movie.subs.length);
+  assert.equal(
+    restoredSubtitle({ ...movie, subs: [...movie.subs].reverse() }, "zh"),
+    0,
+  );
+  assert.equal(
+    restoredSubtitle({ ...movie, subs: movie.subs.slice(0, 2) }, "en"),
+    0,
+  );
+  rememberSubtitle(movie, -1);
+  assert.equal(restoredSubtitle(movie, "zh"), -1);
+  assert.equal(restoredSubtitle({ ...movie, id: 2 }, "zh"), 1);
+});
+
+test("episodes inherit the latest series choice unless they have their own", (t) => {
+  mockStorage(t);
+  const episode = (id) => ({
+    ...movie,
+    id,
+    kind: "tv",
+    show: "Series",
+    subs: [
+      ...movie.subs,
+      { external: true, label: "外挂 · Series.S01E" + id + ".zh.smi" },
+    ],
+  });
+  rememberSubtitle(episode(1), 3);
+  assert.equal(restoredSubtitle(episode(2), "off"), 3);
+  const renamed = {
+    ...episode(2),
+    subs: [
+      { external: true, label: "Finale.en.srt" },
+      { external: true, label: "Finale.zh.srt" },
+    ],
+  };
+  assert.equal(restoredSubtitle(renamed, "en"), 1);
+  assert.equal(restoredSubtitle({ ...episode(2), lib: 4 }, "off"), -1);
+  rememberSubtitle(episode(2), -1);
+  assert.equal(restoredSubtitle(episode(3), "zh"), -1);
+  assert.equal(restoredSubtitle(episode(1), "off"), 3);
+  rememberSubtitle(episode(1), 0);
+  assert.equal(restoredSubtitle(episode(3), "zh"), 0);
+  assert.equal(restoredSubtitle(episode(2), "zh"), -1);
+});
+
+test("subtitle history evicts the oldest choice and tolerates unavailable storage", (t) => {
+  const storage = mockStorage(t);
+  for (let id = 1; id <= 201; id++) rememberSubtitle({ ...movie, id }, -1);
+  assert.equal(JSON.parse(storage.get("vp.subs")).length, 200);
+  assert.equal(restoredSubtitle(movie, "zh"), 1);
+  assert.equal(restoredSubtitle({ ...movie, id: 201 }, "zh"), -1);
+  storage.set("vp.subs", "{");
+  assert.equal(restoredSubtitle(movie, "zh"), 1);
+  globalThis.localStorage.getItem = globalThis.localStorage.setItem = () => {
+    throw Error("blocked");
+  };
+  assert.doesNotThrow(() => rememberSubtitle(movie, 0));
+  assert.equal(restoredSubtitle(movie, "zh"), 1);
+});
+
+test("player volume, mute and settings share vp.web across sessions", (t) => {
+  const storage = mockStorage(t);
+  storage.set("vp.web", '{"quality":"720p","volume":42}');
   assert.equal(preferences().muted, false);
   savePreferences({ ...preferences(), volume: 37, muted: true });
   assert.deepEqual(JSON.parse(storage.get("vp.web")), {

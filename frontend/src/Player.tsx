@@ -5,6 +5,7 @@ import {
   Pause,
   Maximize,
   Settings2,
+  LayoutGrid,
   SkipForward,
   Volume2,
   VolumeX,
@@ -15,6 +16,9 @@ import Hls from "hls.js";
 import {
   api,
   clock,
+  chapterAt,
+  chapterTime,
+  type Chapter,
   code,
   cover,
   decodeSubtitle,
@@ -22,7 +26,9 @@ import {
   hdrDisplaySupported,
   canDirect,
   playerQualities,
-  preferredSubtitle,
+  initialQuality,
+  rememberSubtitle,
+  restoredSubtitle,
   subtitleText,
   type Media,
   type Prefs,
@@ -56,25 +62,35 @@ export default function Player({
   const music = m.kind === "music",
     photo = m.kind === "photo";
   const volume = prefs.volume / 100;
-  const { muted } = prefs;
+  const { muted, speed, subsize: size } = prefs;
+  const [sub, setSub] = useState(() =>
+    restoredSubtitle(m, prefs.subtitleLanguage),
+  );
   const [quality, setQuality] = useState(() =>
-    music || photo
-      ? "direct"
-      : prefs.quality !== "auto"
-        ? prefs.quality
-        : canDirect(m)
-          ? "direct"
-          : defaultQuality,
+    initialQuality(m, prefs.quality, defaultQuality, sub),
   );
   const [error, fail] = useState(""),
     [settings, show] = useState(false);
   const [paused, pause] = useState(true);
   const [notice, notify] = useState("");
-  const [speed, rate] = useState(prefs.speed),
-    [count, countdown] = useState<number | null>(null),
+  const [count, countdown] = useState<number | null>(null),
     [hidden, hide] = useState(false);
   const [zoom, setZoom] = useState(false);
   const [bubble, hover] = useState<{ left: number; time: number }>();
+  const [chapters, setChapters] = useState<Chapter[]>(m.chapters ?? []);
+  const [chapterOpen, setChapterOpen] = useState(false);
+  const chapterRow = useRef<HTMLDivElement>(null);
+  const chapterButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (music || photo || m.chapters) return;
+    const controller = new AbortController();
+    api<Chapter[]>("chapters", { id: m.id }, false, controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) setChapters(items);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [music, photo, m.id, m.chapters]);
   const [encoder, label] = useState("");
   type Sheet = {
     disabled?: boolean;
@@ -150,7 +166,7 @@ export default function Player({
     const wake = () => {
       hide(false);
       clearTimeout(timer);
-      if (!music && !photo && !paused && !settings)
+      if (!music && !photo && !paused && !settings && !chapterOpen)
         timer = window.setTimeout(() => hide(true), 3000);
     };
     wake();
@@ -163,11 +179,8 @@ export default function Player({
       window.removeEventListener("pointermove", wake);
       window.removeEventListener("pointerdown", wake);
     };
-  }, [paused, settings, music, photo]);
-  const [audio, setAudio] = useState(0),
-    [sub, setSub] = useState(() =>
-      preferredSubtitle(m.subs, prefs.subtitleLanguage),
-    );
+  }, [paused, settings, music, photo, chapterOpen]);
+  const [audio, setAudio] = useState(0);
   const [mode, setMode] = useState("");
   const [local, setLocal] = useState<{ name: string; text: string }>();
   const temporary = sub === m.subs.length ? local : undefined;
@@ -193,7 +206,6 @@ export default function Player({
     }
   }
   const burnSub = m.subs[sub]?.bitmap ? m.subs[sub].sub_index : undefined;
-  const [size, setSize] = useState(prefs.subsize);
   const [delay, setDelay] = useState(0);
   const shift = useRef<(seconds: number) => void>(() => {});
   const currentDelay = useEffectEvent(() => delay);
@@ -207,6 +219,19 @@ export default function Player({
     video = useRef<HTMLVideoElement>(null),
     box = useRef<HTMLDivElement>(null);
   const direct = quality === "direct";
+  const currentChapter = chapterAt(chapters, time);
+  const hoveredChapter = bubble && chapters[chapterAt(chapters, bubble.time)];
+  useEffect(() => {
+    if (chapterOpen)
+      chapterRow.current?.children[currentChapter]?.scrollIntoView({
+        block: "nearest",
+        inline: "center",
+      });
+  }, [chapterOpen, currentChapter]);
+  function pageChapters(direction: number) {
+    const row = chapterRow.current;
+    if (row) row.scrollBy({ left: direction * row.clientWidth * 0.9 });
+  }
   const [retry, setRetry] = useState<{ id: number; previous: string }>();
 
   const dragging = useRef(false);
@@ -238,8 +263,12 @@ export default function Player({
       : box.current?.requestFullscreen();
   const handleKey = useEffectEvent((e: KeyboardEvent) => {
     if (e.key === "Escape") {
-      if (settings) show(false);
+      if (chapterOpen) {
+        setChapterOpen(false);
+        chapterButton.current?.focus();
+      } else if (settings) show(false);
       else close();
+      return;
     }
     if (
       (e.target instanceof HTMLInputElement &&
@@ -558,6 +587,50 @@ export default function Player({
             }}
           />
           <div className="controls">
+            {chapterOpen && (
+              <section className="chapterBar" aria-label="章节选择">
+                <div className="chapterHead">
+                  <strong>章节选择</strong>
+                  <button
+                    aria-label="上一页章节"
+                    onClick={() => pageChapters(-1)}
+                  >
+                    <ChevronLeft />
+                  </button>
+                  <button
+                    aria-label="下一页章节"
+                    onClick={() => pageChapters(1)}
+                  >
+                    <ChevronRight />
+                  </button>
+                </div>
+                <div className="chapterRow" ref={chapterRow}>
+                  {chapters.map((chapter, i) => (
+                    <button
+                      key={chapter.start}
+                      className="chapterCard"
+                      aria-current={currentChapter === i ? "true" : undefined}
+                      title={chapter.title}
+                      onClick={() => seek(chapter.start)}
+                    >
+                      <span className="chapterStill">
+                        <img
+                          src={`/chapter/${m.id}/${i}`}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          onError={(e) => {
+                            e.currentTarget.hidden = true;
+                          }}
+                        />
+                      </span>
+                      <span>{chapter.title}</span>
+                      <small>{chapterTime(chapter.start)}</small>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
             {!music && (
               <button
                 className="skip"
@@ -586,13 +659,26 @@ export default function Player({
             )}
             <span>{clock(time)}</span>
             <div className="timeline">
+              {chapters.map(
+                ({ start }) =>
+                  start > 0 &&
+                  start < m.duration && (
+                    <i
+                      key={start}
+                      className="chapterTick"
+                      aria-hidden="true"
+                      style={{ left: (100 * start) / m.duration + "%" }}
+                    />
+                  ),
+              )}
               {bubble && (
                 <output
                   style={{
                     textAlign: "center",
-                    left: frame
-                      ? "clamp(85px," + bubble.left + "px,100% - 85px)"
-                      : bubble.left,
+                    left:
+                      frame || hoveredChapter
+                        ? "clamp(85px," + bubble.left + "px,100% - 85px)"
+                        : bubble.left,
                   }}
                 >
                   {frame && sheet && (
@@ -608,6 +694,9 @@ export default function Player({
                           "-" + frame.x + "px -" + frame.y + "px",
                       }}
                     />
+                  )}
+                  {hoveredChapter && (
+                    <span className="chapterHint">{hoveredChapter.title}</span>
                   )}
                   {clock(bubble.time)}
                 </output>
@@ -658,7 +747,28 @@ export default function Player({
             />
             {!music && (
               <>
-                <button aria-label="播放设置" onClick={() => show(!settings)}>
+                {chapters.length > 0 && (
+                  <button
+                    ref={chapterButton}
+                    aria-label="章节"
+                    title="章节"
+                    aria-expanded={chapterOpen}
+                    className={chapterOpen ? "active" : undefined}
+                    onClick={() => {
+                      show(false);
+                      setChapterOpen(!chapterOpen);
+                    }}
+                  >
+                    <LayoutGrid />
+                  </button>
+                )}
+                <button
+                  aria-label="播放设置"
+                  onClick={() => {
+                    setChapterOpen(false);
+                    show(!settings);
+                  }}
+                >
                   <Settings2 />
                 </button>
                 <button aria-label="全屏" onClick={full}>
@@ -695,7 +805,7 @@ export default function Player({
             <select
               value={speed}
               onChange={(e) => {
-                rate(+e.target.value);
+                update({ ...prefs, speed: +e.target.value });
                 flash({ text: e.target.value + "x" });
               }}
             >
@@ -713,8 +823,10 @@ export default function Player({
               onChange={(e) => {
                 restart(pos.current);
 
-                setQuality(e.target.value);
-                if (e.target.value === "direct") {
+                const nextQuality = e.target.value;
+                setQuality(nextQuality);
+                update({ ...prefs, quality: nextQuality });
+                if (nextQuality === "direct") {
                   setAudio(0);
                   if (burnSub !== undefined) setSub(-1);
                 }
@@ -766,6 +878,7 @@ export default function Player({
                 }
                 setDelay(0);
                 setSub(index);
+                rememberSubtitle(m, index);
               }}
             >
               <option value={-1}>关闭</option>
@@ -797,7 +910,12 @@ export default function Player({
             <>
               <label>
                 字幕字号
-                <select value={size} onChange={(e) => setSize(e.target.value)}>
+                <select
+                  value={size}
+                  onChange={(e) =>
+                    update({ ...prefs, subsize: e.target.value })
+                  }
+                >
                   {["小", "中", "大"].map((s) => (
                     <option key={s}>{s}</option>
                   ))}
