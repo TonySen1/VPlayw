@@ -12,6 +12,10 @@ import {
   Ellipsis,
 } from "lucide-react";
 import type { Data, Lib, Save } from "./model";
+function focusMenu(node: HTMLDivElement | null) {
+  node?.querySelector("button")?.focus({ preventScroll: true });
+}
+
 export function Popup({
   label,
   children,
@@ -74,10 +78,7 @@ export function Popup({
                 : { top: r.bottom + 5 }),
             }}
             onClick={() => show(undefined)}
-            ref={(node) => {
-              if (node && !node.contains(document.activeElement))
-                node.querySelector("button")?.focus({ preventScroll: true });
-            }}
+            ref={focusMenu}
           >
             {children}
           </div>,

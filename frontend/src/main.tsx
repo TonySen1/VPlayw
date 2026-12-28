@@ -80,7 +80,7 @@ function App() {
   const [prefs, setPrefs] = useState(preferences),
     [panel, configurePage] = useState(""),
     [tab, switchTab] = useState("资料库");
-  const [target, pick] = useState(0),
+  const [target, pick] = useState<Media>(),
     [batch, setBatch] = useState(false),
     [notice, notify] = useState("");
   function update(x: Prefs) {
@@ -123,13 +123,23 @@ function App() {
   const [lib, configure] = useState<Lib>(blank),
     [group, edit] = useState<Group>();
   const [sessions, active] = useState<Session[]>([]);
-  const load = () =>
-    api<Data>("bootstrap")
-      .then(set)
-      .catch((e) => {
-        if (e.message !== "请重新登录") fail(e.message);
-      });
+  const generation = useRef(0);
+  async function load() {
+    const id = ++generation.current;
+    try {
+      const next = await api<Data>("bootstrap");
+      if (id !== generation.current) return false;
+      set(next);
+      return true;
+    } catch (e) {
+      const message = (e as Error).message;
+      if (id === generation.current && message !== "请重新登录") fail(message);
+      return false;
+    }
+  }
   const reset = () => {
+    generation.current++;
+    lastCount.current = null;
     set(undefined);
     play([]);
     history.replaceState(null, "", "#/home");
@@ -148,26 +158,57 @@ function App() {
       .catch(() => fail("无法连接服务器"));
     return () => window.removeEventListener("locked", reset);
   }, []);
+  const sync = useEffectEvent(async (signal: AbortSignal) => {
+    if (!data || document.hidden) return;
+    const id = generation.current;
+    const { scan, count } = await api<Pick<Data, "scan"> & { count: number }>(
+      "sync",
+      {},
+      false,
+      signal,
+    );
+    if (signal.aborted || id !== generation.current) return;
+    // A scan may start and finish between polls without changing the count.
+    const finished =
+      data.scan?.running || scan?.finished !== data.scan?.finished;
+    const changed = lastCount.current !== null && lastCount.current !== count;
+    // Refresh just the visible grid as rows arrive, including the first poll
+    // after opening a library that had no results yet.
+    if (
+      key &&
+      scan?.running &&
+      (changed || (lastCount.current === null && !pages[0]?.total))
+    ) {
+      refreshGrid((n) => n + 1);
+    }
+    if (!scan?.running && (finished || changed)) {
+      if (!(await load())) return;
+    } else if (JSON.stringify(scan) !== JSON.stringify(data.scan)) {
+      set((d) => (d ? { ...d, scan } : d));
+    }
+    lastCount.current = count;
+  });
   useEffect(() => {
     if (!data) return;
-    const refresh = () => {
-      if (!document.hidden)
-        void api<Pick<Data, "scan"> & { count: number }>("sync")
-          .then((x) => {
-            if (
-              (data.scan?.running && !x.scan?.running) ||
-              (lastCount.current !== null && lastCount.current !== x.count)
-            )
-              void load();
-            else if (JSON.stringify(x.scan) !== JSON.stringify(data.scan))
-              set((d) => (d ? { ...d, scan: x.scan } : d));
-            lastCount.current = x.count;
-          })
-          .catch((e) => fail(e.message));
+    const controller = new AbortController();
+    let busy = false;
+    const refresh = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        await sync(controller.signal);
+      } catch (e) {
+        if (!controller.signal.aborted) fail((e as Error).message);
+      } finally {
+        busy = false;
+      }
     };
     const timer = setInterval(refresh, data.scan?.running ? 2000 : 10000);
-    return () => clearInterval(timer);
-  }, [!!data, data?.scan?.running]);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [data?.user.id, data?.scan?.running]);
   useEffect(() => {
     if (!data?.user.admin) {
       active([]);
@@ -201,13 +242,16 @@ function App() {
           grouped: aggregate,
         })
       : "";
-  const { pages, rangeTo } = usePages(key, data?.items, fail);
+  const [revision, refreshGrid] = useState(0);
+  const { pages, rangeTo } = usePages(key, data?.items, revision, fail);
   useEffect(() => {
     rememberGroups({});
     setSelection((old) => (old ? [] : null));
   }, [key]);
   useEffect(() => {
     extend([]);
+  }, [current, list?.id, library?.id, tab, data?.user.id]);
+  useEffect(() => {
     const cancel = new AbortController();
     if (data && (current || list || (library && tab === "推荐"))) {
       api<{ items: Media[] }>(
@@ -216,7 +260,9 @@ function App() {
         false,
         cancel.signal,
       )
-        .then((x) => extend(x.items))
+        .then((x) => {
+          if (!cancel.signal.aborted) extend(x.items);
+        })
         .catch((e) => {
           if (!cancel.signal.aborted) fail(e.message);
         });
@@ -255,7 +301,7 @@ function App() {
     search(target.query);
     setScope(target.scope);
     switchTab("资料库");
-    pick(0);
+    pick(undefined);
     menu(false);
     open("");
     filter("");
@@ -342,10 +388,17 @@ function App() {
             ? "已提交扫描或刷新"
             : "已保存修改",
         );
+      // A queued scan has no new rows yet. Let the completion poll refresh them.
+      if (op === "scan" && data?.scan) {
+        set((d) =>
+          d?.scan ? { ...d, scan: { ...d.scan, running: true } } : d,
+        );
+        return;
+      }
       if (op === "logout" || (op === "login" && data)) reset();
       if (op !== "logout") await load();
       if (!stay) open("");
-      if (["library", "scan", "settings", "refresh", "rebuild"].includes(op))
+      if (["library", "settings", "refresh", "rebuild"].includes(op))
         setTimeout(load, 1100);
     } catch (e) {
       fail((e as Error).message);
@@ -516,7 +569,7 @@ function App() {
     menu(false);
   }
   function addList(kind: Group["kind"], g?: Group) {
-    const x = items.find((x) => x.id === target) || m;
+    const x = target || m;
     edit(
       g || { kind, id: 0, name: "", items: x && side === "add" ? [x.id] : [] },
     );
@@ -538,11 +591,11 @@ function App() {
     </button>
   );
   function act(x: Media, mode: string, series = false) {
-    pick(x.id);
+    pick(x);
     setBatch(series);
     open(mode);
   }
-  const selected = items.find((x) => x.id === target) || m;
+  const selected = target || m;
   const matchingIds = () =>
     api<{ keys: string[]; groups: Record<string, number[]>; ids: number[] }>(
       "items",
@@ -1042,7 +1095,15 @@ function App() {
                       }
                       render={(x) => card(x, false, aggregate, "grid")}
                     />
-                    {!visible.length && <p>没有匹配的媒体</p>}
+                    {!visible.length && (
+                      <p role="status">
+                        {key && !pages[0]
+                          ? "正在加载媒体…"
+                          : scan?.running && library && !query
+                            ? "正在扫描媒体，入库后会自动显示…"
+                            : "没有匹配的媒体"}
+                      </p>
+                    )}
                   </>
                 )}
               </>

@@ -205,7 +205,7 @@ fn catalog(c: &Connection, u: &User, app: &Server, light: bool) -> Result<V> {
         json!({"settings":Settings::read(c)?,"user":u,"users":users,"libs":libs,"items":items,"lists":lists,"scan":scan,"tmdb":!setting(c,"tmdb")?.is_empty(),"interval":setting(c,"interval")?}),
     )
 }
-fn library(c: &mut Connection, v: &V) -> Result<()> {
+fn library(c: &mut Connection, v: &V) -> Result<i64> {
     let name = strval(&v["name"]);
     let kind = strval(&v["kind"]);
     let roots: Vec<String> =
@@ -224,6 +224,7 @@ fn library(c: &mut Connection, v: &V) -> Result<()> {
             "INSERT INTO libs(name,kind,roots) VALUES(?,?,?)",
             params![name, kind, encoded],
         )?;
+        return Ok(c.last_insert_rowid());
     } else {
         let tx = c.transaction()?;
         let old: String = tx.query_row(
@@ -249,7 +250,7 @@ fn library(c: &mut Connection, v: &V) -> Result<()> {
         )?;
         tx.commit()?;
     }
-    Ok(())
+    Ok(id)
 }
 const SAVE_SERIES: &str = "REPLACE INTO progress(user,media,pos,watched,updated)
                  SELECT ?,id,0,?,? FROM media
@@ -458,14 +459,16 @@ pub fn handle(app: App, op: String, h: HeaderMap, v: V) -> Result<Response> {
             if op == "rebuild" {
                 c.execute("REPLACE INTO settings VALUES('revision',?)", [uid()])?;
             }
-            if op == "library" {
-                library(&mut c, &v)?;
-            }
+            let target = match op.as_str() {
+                "library" => library(&mut c, &v)?,
+                "scan" => id,
+                _ => 0,
+            };
             if op == "removeLibrary" {
                 c.execute("DELETE FROM libs WHERE id=?", [id])?;
             }
             app.trigger
-                .try_send(if op == "scan" { id } else { 0 })
+                .try_send(target)
                 .map_err(|_| bad("扫描队列已满"))?;
         }
         "edit" | "artwork" => {

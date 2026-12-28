@@ -53,7 +53,7 @@ export function LibraryTitle({
             <LibraryMenu lib={library} save={save} edit={addLibrary} />
           )}
         </div>
-        <small>{data.settings.name}</small>
+        {(!library || query) && <small>{data.settings.name}</small>}
       </div>
       {library && !query && (
         <nav>

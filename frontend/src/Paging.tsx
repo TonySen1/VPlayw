@@ -1,62 +1,82 @@
-import { useState, useRef, useEffect, type ReactNode } from "react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  useEffectEvent,
+  type ReactNode,
+} from "react";
 import { api, type Media } from "./model";
 type Page = { items: Media[]; total: number; facets: Media[] };
 export const size = 100;
 export function usePages(
   key: string,
   version: unknown,
+  revision: number,
   fail: (s: string) => void,
 ) {
   const [range, rangeTo] = useState([0, 1]);
-  const [pages, put] = useState<Record<number, Page>>({});
-  const pending = useRef(new Set<number>());
-  const request = useRef(new AbortController());
+  type Pages = Record<number, Page>;
+  const [cache, put] = useState<{
+    key: string;
+    version: unknown;
+    revision: number;
+    pages: Pages;
+  }>();
+  const cachedPages = useEffectEvent((): Pages =>
+    cache?.key === key &&
+    cache.version === version &&
+    cache.revision === revision
+      ? cache.pages
+      : {},
+  );
   useEffect(() => {
-    const controller = new AbortController();
-    request.current = controller;
-    pending.current.clear();
-    put({});
-    rangeTo([0, 1]);
-    return () => controller.abort();
-  }, [key, version]);
+    rangeTo((old) => (old[0] === 0 && old[1] === 1 ? old : [0, 1]));
+    put(undefined);
+  }, [key]);
   useEffect(() => {
     if (!key) return;
-    const signal = request.current.signal;
-    const expired = Object.keys(pages)
-      .map(Number)
-      .filter((i) => i > 0 && (i < range[0] - 1 || i > range[1] + 1));
-    if (expired.length) {
-      for (const i of expired) pending.current.delete(i);
-      put((old) => {
-        const next = { ...old };
-        for (const i of expired) delete next[i];
-        return next;
-      });
-    }
+    const controller = new AbortController();
+    const { signal } = controller;
     const args = JSON.parse(key);
-    for (let i = 0; i <= range[1]; i++) {
-      if (i > 0 && (i < range[0] || !pages[0] || i * size >= pages[0].total))
-        continue;
-      if (pending.current.has(i)) continue;
-      pending.current.add(i);
-      const page = i;
+    const cached = cachedPages();
+    const [start, end] = range;
+    const fetchPage = (i: number) =>
+      cached[i] ??
       api<Page>(
         args.q ? "search" : "items",
         { ...args, limit: size, offset: i * size },
         false,
         signal,
-      )
-        .then((result) => {
-          if (!signal.aborted) put((old) => ({ ...old, [page]: result }));
-        })
-        .catch((e) => {
-          if (!signal.aborted) {
-            pending.current.delete(page);
-            fail(e.message);
-          }
-        });
+      );
+
+    // Keep the previous window mounted until totals and visible rows agree.
+    async function refresh() {
+      const first = await fetchPage(0);
+      if (signal.aborted) return;
+      const pages: Pages = { 0: first };
+      const requests = [];
+      for (
+        let i = Math.max(1, start - 1);
+        i <= end + 1 && i * size < first.total;
+        i++
+      ) {
+        if (cached[i]) pages[i] = cached[i];
+        else if (i >= start && i <= end) {
+          requests.push(apiPage(i));
+        }
+      }
+      async function apiPage(i: number) {
+        pages[i] = await fetchPage(i);
+      }
+      await Promise.all(requests);
+      if (!signal.aborted) put({ key, version, revision, pages });
     }
-  }, [key, range, pages, version, fail]);
+    void refresh().catch((e) => {
+      if (!signal.aborted) fail(e.message);
+    });
+    return () => controller.abort();
+  }, [key, range, version, revision, fail]);
+  const pages: Pages = cache?.key === key ? cache.pages : {};
   return { pages, rangeTo };
 }
 export function VirtualGrid({

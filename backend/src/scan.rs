@@ -769,57 +769,90 @@ fn sync_one(
     c.execute("INSERT INTO media(lib,path,stamp,data) SELECT id,?,?,? FROM libs WHERE id=? AND roots=? ON CONFLICT(lib,path) DO UPDATE SET stamp=excluded.stamp,data=excluded.data,edits=CASE WHEN json_type(edits,'$.locked') IS NULL THEN edits ELSE (SELECT json_group_object(key,json(CASE WHEN type='array' THEN value ELSE json_quote(value) END)) FROM json_each(edits) WHERE key IN ('locked','customCover','customBg') OR (key='show' AND 'title' IN (SELECT value FROM json_each(edits,'$.locked'))) OR key IN (SELECT value FROM json_each(edits,'$.locked'))) END",params![filename,stamp,data.to_string(),id,l["roots"].to_string()])?;
     Ok(())
 }
-fn scan(s: &mut Status, only: i64) -> Result<()> {
+fn scan_library(
+    c: &Connection,
+    key: &str,
+    s: &mut Status,
+    lib: &V,
+    mut checkpoint: impl FnMut(&mut Status) -> Result<()>,
+) -> Result<()> {
+    let mut sidecars = Sidecars::default();
+    let roots: Vec<String> = serde_json::from_value(lib["roots"].clone())?;
+    let mut complete = true;
+    for folder in roots {
+        let Ok(dir) = root(Path::new(&folder)) else {
+            s.warnings.push(format!("{folder} 不可用"));
+            complete = false;
+            continue;
+        };
+        for entry in WalkDir::new(dir).follow_root_links(false) {
+            checkpoint(s)?;
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    s.warnings.push(e.to_string());
+                    complete = false;
+                    continue;
+                }
+            };
+            if !e.file_type().is_file() || !matches_kind(e.path(), strval(&lib["kind"])) {
+                continue;
+            }
+            if let Err(err) = sync_one(c, &mut sidecars, lib, e.path(), key, &mut s.warnings) {
+                s.warnings.push(format!("{} {}", e.path().display(), err.1))
+            } else {
+                s.count += 1
+            }
+            s.warnings.truncate(100);
+        }
+    }
+    if complete {
+        let mut q = c.prepare("SELECT id,path FROM media WHERE lib=?")?;
+        let files = q
+            .query_map([num(&lib["id"])], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, p) in files {
+            checkpoint(s)?;
+            if matches!(Path::new(&p).try_exists(), Ok(false)) {
+                c.execute("DELETE FROM media WHERE id=?", [id])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scan(
+    s: &mut Status,
+    only: i64,
+    rx: &std::sync::mpsc::Receiver<i64>,
+    rescan: &mut bool,
+) -> Result<()> {
     let _guard = backup::ACCESS.read().unwrap();
     let c = db()?;
     let key = setting(&c, "tmdb")?;
-    for lib in api::libraries(&c)? {
-        let mut sidecars = Sidecars::default();
-        if only != 0 && num(&lib["id"]) != only {
-            continue;
-        }
-        let roots: Vec<String> = serde_json::from_value(lib["roots"].clone())?;
-        let mut complete = true;
-        for folder in roots {
-            let Ok(dir) = root(Path::new(&folder)) else {
-                s.warnings.push(format!("{folder} 不可用"));
-                complete = false;
-                continue;
-            };
-            for entry in WalkDir::new(dir).follow_root_links(false) {
-                let e = match entry {
-                    Ok(e) => e,
-                    Err(e) => {
-                        s.warnings.push(e.to_string());
-                        complete = false;
-                        continue;
-                    }
-                };
-                if !e.file_type().is_file() || !matches_kind(e.path(), strval(&lib["kind"])) {
-                    continue;
-                }
-                if let Err(err) = sync_one(&c, &mut sidecars, &lib, e.path(), &key, &mut s.warnings)
+    let mut libs = api::libraries(&c)?;
+    libs.retain(|lib| only == 0 || num(&lib["id"]) == only);
+    // Give empty libraries a first page before rechecking large NAS trees.
+    let populated = c
+        .prepare("SELECT DISTINCT lib FROM media")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    libs.sort_by_key(|lib| populated.contains(&num(&lib["id"])));
+    for lib in libs {
+        scan_library(&c, &key, s, &lib, |s| {
+            // Pause the walk between files. Never run two scanners on the same DB.
+            if let Ok(id) = rx.try_recv() {
+                if id == 0 {
+                    *rescan = true;
+                } else if let Some(next) = api::libraries(&c)?.iter().find(|l| num(&l["id"]) == id)
                 {
-                    s.warnings.push(format!("{} {}", e.path().display(), err.1))
-                } else {
-                    s.count += 1
-                }
-                s.warnings.truncate(100);
-            }
-        }
-        if complete {
-            let mut q = c.prepare("SELECT id,path FROM media WHERE lib=?")?;
-            let files = q
-                .query_map([num(&lib["id"])], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, p) in files {
-                if matches!(Path::new(&p).try_exists(), Ok(false)) {
-                    c.execute("DELETE FROM media WHERE id=?", [id])?;
+                    scan_library(&c, &key, s, next, |_| Ok(()))?;
                 }
             }
-        }
+            Ok(())
+        })?;
     }
     trickplay::clean(&c)?;
     let active = active_art(&c)?;
@@ -843,24 +876,30 @@ fn scan(s: &mut Status, only: i64) -> Result<()> {
 pub fn start(app: App, rx: std::sync::mpsc::Receiver<i64>) {
     thread::spawn(move || {
         let notify = app.trigger.clone();
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            if event.is_ok_and(|e| !e.kind.is_access())
-                && db().and_then(|c| Settings::read(&c)).is_ok_and(|s| s.watch)
+        // Registering recursive watches walks the NAS tree. Keep the watcher
+        // alive in the handle without blocking the initial library scan.
+        let _watcher = thread::spawn(move || {
+            let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+                if event.is_ok_and(|e| !e.kind.is_access())
+                    && db().and_then(|c| Settings::read(&c)).is_ok_and(|s| s.watch)
+                {
+                    let _ = notify.try_send(0);
+                }
+            })
+            .ok();
+            if let Some(w) = &mut watcher
+                && let Err(e) = w.watch(Path::new("/media"), RecursiveMode::Recursive)
             {
-                let _ = notify.try_send(0);
+                eprintln!("{e}")
             }
-        })
-        .ok();
-        if let Some(w) = &mut watcher
-            && let Err(e) = w.watch(Path::new("/media"), RecursiveMode::Recursive)
-        {
-            eprintln!("{e}")
-        }
+            watcher
+        });
         let mut only = 0;
         loop {
             app.scan.lock().unwrap().running = true;
             let mut s = Status::default();
-            if let Err(e) = scan(&mut s, only) {
+            let mut rescan = false;
+            if let Err(e) = scan(&mut s, only, &rx, &mut rescan) {
                 s.warnings.push(e.1)
             }
             s.finished = now();
@@ -870,14 +909,12 @@ pub fn start(app: App, rx: std::sync::mpsc::Receiver<i64>) {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(30);
-            only = rx
-                .recv_timeout(Duration::from_secs(minutes * 60))
-                .unwrap_or(0);
-            while let Ok(id) = rx.try_recv() {
-                if id != only {
-                    only = 0
-                }
-            }
+            only = if rescan {
+                0
+            } else {
+                rx.recv_timeout(Duration::from_secs(minutes * 60))
+                    .unwrap_or(0)
+            };
             thread::sleep(Duration::from_millis(400));
         }
     });

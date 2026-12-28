@@ -88,7 +88,12 @@ export type Data = {
   libs: Lib[];
   lists: Group[];
   items: Media[];
-  scan?: { running: boolean; warnings: string[]; count: number };
+  scan?: {
+    running: boolean;
+    finished?: number;
+    warnings: string[];
+    count: number;
+  };
   tmdb: boolean;
   interval: string;
 };
