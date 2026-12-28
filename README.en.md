@@ -28,7 +28,7 @@ Lightweight single-container self-hosted media server (Rust + React + FFmpeg + S
 
 ## Quick Start (Docker / GHCR & Docker Hub)
 
-Prebuilt multi-arch images support both `linux/amd64` and `linux/arm64`:
+Prebuilt multi-arch images support both `linux/amd64` and `linux/arm64`. See the [GHCR package](https://github.com/TonySen1/VPlayw/pkgs/container/vplayw) for published container versions:
 
 ```text
 # GHCR (Recommended)
@@ -40,23 +40,30 @@ notfazess/vplayw:0.1.2
 notfazess/vplayw:latest
 ```
 
-Requires Docker and Docker Compose v2:
+Requires Docker and Docker Compose v2.
 
-```sh
-# Linux / macOS
-VPLAYW_MEDIA=/path/to/media docker compose up -d
-```
+1. Create a dedicated deployment directory and download [docker-compose.yml (v0.1.2)](https://raw.githubusercontent.com/TonySen1/VPlayw/v0.1.2/docker-compose.yml), saving it as `docker-compose.yml`. If you have already downloaded the full source tree, you can instead use the repository root.
+2. Create a `.env` file next to the Compose file to pin the image version and set an existing media directory:
 
-```powershell
-# Windows PowerShell
-$env:VPLAYW_MEDIA = 'D:/Media'
-docker compose up -d
-```
+   ```dotenv
+   VPLAYW_IMAGE=ghcr.io/tonysen1/vplayw:0.1.2
+   VPLAYW_MEDIA=/path/to/media
+   ```
 
-By default, VPlayw listens on `http://127.0.0.1:8096`. Create the initial admin account on first visit, then add directories under `/media` via the sidebar **Libraries +** button.
+   On Windows, use a path such as `D:/Media`. To use Docker Hub, set the image to `notfazess/vplayw:0.1.2`.
+3. Run the following command in that directory (uses the prebuilt image, so a source checkout or local build is not needed):
+
+   ```sh
+   docker compose up -d --no-build
+   ```
+
+By default, VPlayw listens only on the Docker host at `http://127.0.0.1:8096`. Create the initial admin account on first visit, then add directories under `/media` via the sidebar **Libraries +** button.
+
+If Jellyfin or another service already uses port `8096`, add `VPLAYW_PORT=18096` to `.env` (choose an available port), run the startup command above, then visit `http://127.0.0.1:18096`. There is no need to stop the existing service.
 
 Common environment variables:
 
+- `VPLAYW_IMAGE`: Container image (defaults to `ghcr.io/tonysen1/vplayw:latest`; pinning a version is recommended)
 - `VPLAYW_MEDIA`: Host media root directory (mounted read-only at `/media`)
 - `VPLAYW_PORT`: Host port mapping (default `8096`)
 - `VPLAYW_BIND`: Bind address (default `127.0.0.1`; set to your LAN IP for local network access, and place behind an HTTPS reverse proxy for public exposure)

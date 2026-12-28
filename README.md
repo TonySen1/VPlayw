@@ -28,7 +28,7 @@
 
 ## 快速部署（Docker / GHCR & Docker Hub）
 
-预构建镜像同时支持 `linux/amd64` 与 `linux/arm64`：
+预构建镜像同时支持 `linux/amd64` 与 `linux/arm64`，可在 [GHCR 镜像页面](https://github.com/TonySen1/VPlayw/pkgs/container/vplayw) 查看已发布的容器版本：
 
 ```text
 # GHCR（推荐）
@@ -40,23 +40,30 @@ notfazess/vplayw:0.1.2
 notfazess/vplayw:latest
 ```
 
-需要 Docker 与 Docker Compose v2：
+需要 Docker 与 Docker Compose v2。
 
-```sh
-# Linux / macOS
-VPLAYW_MEDIA=/path/to/media docker compose up -d
-```
+1. 创建独立的部署目录，下载 [docker-compose.yml（v0.1.2）](https://raw.githubusercontent.com/TonySen1/VPlayw/v0.1.2/docker-compose.yml)，保存为 `docker-compose.yml`。如果已下载完整项目源码，也可在项目根目录操作。
+2. 在 Compose 文件旁创建 `.env`，固定镜像版本并填写实际存在的媒体目录：
 
-```powershell
-# Windows PowerShell
-$env:VPLAYW_MEDIA = 'D:/Media'
-docker compose up -d
-```
+   ```dotenv
+   VPLAYW_IMAGE=ghcr.io/tonysen1/vplayw:0.1.2
+   VPLAYW_MEDIA=/path/to/media
+   ```
 
-默认监听本机 `http://127.0.0.1:8096`，首次访问创建管理员账户，并在侧栏「媒体库 +」添加 `/media` 下的子目录。
+   Windows 可将媒体目录改为 `D:/Media`；如需使用 Docker Hub，将镜像改为 `notfazess/vplayw:0.1.2`。
+3. 在该目录中运行（直接使用预构建镜像，无需下载源码或本地构建）：
+
+   ```sh
+   docker compose up -d --no-build
+   ```
+
+默认仅在 Docker 宿主机上监听 `http://127.0.0.1:8096`，首次访问创建管理员账户，并在侧栏「媒体库 +」添加 `/media` 下的子目录。
+
+若宿主机的 `8096` 已被 Jellyfin 等服务占用，可在 `.env` 中添加 `VPLAYW_PORT=18096`（确保该端口空闲），再运行上述启动命令，并访问 `http://127.0.0.1:18096`。无需停止现有服务。
 
 常用环境变量：
 
+- `VPLAYW_IMAGE`：使用的容器镜像（默认 `ghcr.io/tonysen1/vplayw:latest`；推荐固定版本）
 - `VPLAYW_MEDIA`：宿主机媒体根目录（以只读方式挂载至容器 `/media`）
 - `VPLAYW_PORT`：宿主机映射端口（默认 `8096`）
 - `VPLAYW_BIND`：绑定地址（默认 `127.0.0.1`，局域网访问可设为局域网 IP，公网建议配合 HTTPS 反代）
