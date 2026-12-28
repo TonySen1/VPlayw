@@ -1144,20 +1144,221 @@ article:is(:hover, :focus-within) .poster:after {
 }
 .artControls {
   display: grid;
-  grid-template-columns: 38% minmax(0, 1fr);
-  align-items: center;
+  grid-template-columns: 224px minmax(0, 1fr);
+  align-items: start;
   gap: 16px;
 }
-.artControls > div {
-  min-width: 0;
+.artControls.cover {
+  grid-template-columns: 124px minmax(0, 1fr);
+  align-items: center;
 }
-.editor .artControls img {
+.artPreview {
+  position: relative;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid #ffffff1a;
+  background: #121417;
+}
+.artPreview.bg {
+  aspect-ratio: 16/9;
+}
+.artPreview.cover {
+  aspect-ratio: 2/3;
+}
+.editor .artPreview img {
+  display: block;
   width: 100%;
-  max-height: 190px;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+  object-fit: contain;
 }
-.artControls input {
-  max-width: 100%;
+.artMask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: #0d0f13b8;
+  color: #f6f6f7;
+  font-size: 12px;
+  backdrop-filter: blur(2px);
+}
+.artBadge {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #0d0f13cc;
+  border: 1px solid #ffffff1f;
+  color: #f2f3f5;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.artPanel {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.frameBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 7px;
+  background: #16181c;
+  border: 1px solid #ffffff14;
+}
+.frameMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.frameMeta label {
+  display: inline;
+  font-size: 13px;
+  font-weight: 550;
+  color: #e4e6eb;
+}
+.frameMeta span {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.editor .frameRange {
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.frameControls {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.editor .frameControls input {
+  flex: 1 1 88px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: #111317;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.editor .frameControls button {
+  flex: none;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 6px;
+  font-size: 13px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.editor .frameControls button svg,
+.artUploadBtn svg,
+.artResetBtn svg {
+  width: 15px;
+  height: 15px;
+}
+.editor .frameSecondary {
+  background: #2b2e35;
+  color: #e1e3e8;
+}
+.editor .frameSecondary:hover:not(:disabled) {
+  background: #363a42;
+}
+.editor .framePrimary {
+  background: #ffba4224;
+  border: 1px solid #ffba4266;
+  color: var(--accent);
+}
+.editor .framePrimary:hover:not(:disabled) {
+  background: #ffba4236;
+}
+.artTools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.artUpload {
+  position: relative;
+}
+.visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+.artUploadBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: #2a2d34;
+  border: 1px solid #ffffff16;
+  color: #e2e4ea;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s;
+}
+.artUploadBtn:hover {
+  background: #343841;
+  border-color: #ffffff29;
+}
+.artUpload input:focus-visible + .artUploadBtn {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.editor .artResetBtn {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  gap: 5px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid #ffffff14;
+}
+.editor .artResetBtn:hover {
+  color: #f0f1f4;
+  background: #ffffff0e;
+}
+.artStatus {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b7bcc7;
+}
+.artStatus.error {
+  color: #ff8078;
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .cinema .controls,
 .cinema .playing {
@@ -1185,9 +1386,16 @@ article:is(:hover, :focus-within) .poster:after {
   .facts .actions button {
     padding: 8px 10px;
   }
-  .artControls {
-    grid-template-columns: 29% minmax(0, 1fr);
-    gap: 10px;
+  .artControls,
+  .artControls.cover {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .artPreview.bg {
+    max-width: 280px;
+  }
+  .artPreview.cover {
+    width: 124px;
   }
   .shelf > button {
     display: none;

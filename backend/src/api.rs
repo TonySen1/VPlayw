@@ -484,6 +484,16 @@ pub fn handle(app: App, op: String, h: HeaderMap, v: V) -> Result<Response> {
             let (path, _) = media(&c, &u, id)?;
             out=json!(scan::candidates(&c,id,&path)?.iter().enumerate().map(|(idx,x)|json!({"idx":idx,"name":x.file.file_name().unwrap().to_string_lossy(),"kind":x.kind,"url":format!("/asset/{id}/local/{idx}")})).collect::<Vec<_>>());
         }
+        "extractFrame" => {
+            u.require_admin()?;
+            let (path, m) = media(&c, &u, id)?;
+            if !matches!(strval(&m["kind"]), "tv" | "movie") {
+                return Err(bad("仅支持视频条目抽帧"));
+            }
+            let duration = m["duration"].as_f64().unwrap_or(0.0);
+            drop(c);
+            out = crate::metadata::extract_frame(&path, duration, &v)?;
+        }
         "trickplay" => out = trickplay::request(&c, &u, id)?,
         "previewStats" => {
             u.require_admin()?;

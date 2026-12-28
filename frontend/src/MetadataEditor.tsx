@@ -1,16 +1,29 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
-  Pencil,
-  Lock,
-  Unlock,
+  Camera,
   Image,
-  Tag,
-  SlidersHorizontal,
+  Loader2,
+  Lock,
+  Pencil,
+  RotateCcw,
   Settings,
+  Shuffle,
+  SlidersHorizontal,
+  Tag,
+  Unlock,
+  Upload,
   Wallpaper,
   X,
 } from "lucide-react";
-import { api, cover, type Media, type Save } from "./model";
+import {
+  api,
+  clock,
+  cover,
+  parseFrameTime,
+  randomFrameTime,
+  type Media,
+  type Save,
+} from "./model";
 const tabs = [
   ["常规", Settings],
   ["标签", Tag],
@@ -18,6 +31,7 @@ const tabs = [
   ["背景", Wallpaper],
   ["高级", SlidersHorizontal],
 ] as const;
+type ArtKind = "cover" | "bg";
 type Candidate = {
   name: string;
   idx: number;
@@ -27,6 +41,7 @@ type Candidate = {
 type Art = {
   local?: number;
   name?: string;
+  fileName?: string;
   seconds?: number;
   data?: string;
   preview?: string;
@@ -44,6 +59,15 @@ const names = {
   tags: "自定义标签",
 };
 type Key = keyof typeof names;
+function initialFrameSeconds(item: Media) {
+  if (item.pos >= 5 && (!item.duration || item.pos < item.duration - 1)) {
+    return Math.round(item.pos);
+  }
+  if (item.duration > 10) {
+    return Math.round(Math.min(item.duration * 0.2, 60));
+  }
+  return 0;
+}
 export function MetadataEditor({
   item,
   series,
@@ -55,14 +79,22 @@ export function MetadataEditor({
   save: Save;
   close: () => void;
 }) {
+  const defaultSec = String(initialFrameSeconds(item));
   const [tab, set] = useState(0),
     [batch, all] = useState(series),
     [locked, lock] = useState(item.locked || []),
     [values, change] = useState<Record<string, string>>({}),
-    [art, update] = useState<Record<string, Art>>({}),
+    [art, update] = useState<Partial<Record<ArtKind, Art>>>({}),
+    [frameInput, setFrameInput] = useState(defaultSec),
+    [extracting, setExtracting] = useState(false),
     [err, error] = useState(""),
     [busy, wait] = useState(false);
   const [limit, setLimit] = useState(12);
+  const extractController = useRef<AbortController | null>(null);
+  const sliderDirty = useRef(false);
+  const frameInputId = useId();
+  const uploadInputId = useId();
+  useEffect(() => () => extractController.current?.abort(), []);
   function priority(x: Candidate) {
     const base =
       x.name
@@ -93,7 +125,15 @@ export function MetadataEditor({
       active = false;
     };
   }, [item.id]);
-  const kind = tab === 2 ? "cover" : "bg";
+  const kind: ArtKind = tab === 2 ? "cover" : "bg";
+  const currentArt = art[kind];
+  const canExtract = kind === "bg" && ["tv", "movie"].includes(item.kind);
+  const maxSeconds =
+    item.duration > 1
+      ? Math.max(0, Math.floor((item.duration - 0.5) * 10) / 10)
+      : Math.max(0, Math.floor(item.duration * 10) / 10);
+  const parsedSeconds = parseFrameTime(frameInput, item.duration);
+  const sliderValue = parsedSeconds ?? 0;
   const val = (k: Key) =>
     values[k] ??
     (k === "title" && batch ? item.show : undefined) ??
@@ -148,17 +188,93 @@ export function MetadataEditor({
       error("请选择不超过 10 MB 的 JPG、PNG 或 WebP");
       return;
     }
+    if (kind === "bg") {
+      extractController.current?.abort();
+      extractController.current = null;
+      setExtracting(false);
+    }
     error("");
+    const target = kind;
     const reader = new FileReader();
     reader.onload = () => {
       const url = String(reader.result);
       update((old) => ({
         ...old,
-        [kind]: { data: url.split(",")[1], preview: url },
+        [target]: {
+          data: url.split(",")[1],
+          preview: url,
+          fileName: file.name,
+        },
       }));
     };
     reader.readAsDataURL(file);
   }
+  async function extract(explicitSeconds?: number) {
+    const seconds =
+      explicitSeconds !== undefined
+        ? parseFrameTime(String(explicitSeconds), item.duration)
+        : parseFrameTime(frameInput, item.duration);
+    if (seconds === null) {
+      error("请输入有效的时间（秒数或 分:秒，如 1260 或 21:00）");
+      return;
+    }
+    extractController.current?.abort();
+    const controller = new AbortController();
+    extractController.current = controller;
+    error("");
+    setFrameInput(String(seconds));
+    setExtracting(true);
+    try {
+      const result = await api<{ data: string; seconds: number }>(
+        "extractFrame",
+        { id: item.id, seconds },
+        false,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const preview = "data:image/jpeg;base64," + result.data;
+      setFrameInput(String(result.seconds));
+      update((old) => ({
+        ...old,
+        bg: {
+          data: result.data,
+          preview,
+          seconds: result.seconds,
+        },
+      }));
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        error(e instanceof Error ? e.message : "抽帧失败");
+      }
+    } finally {
+      if (extractController.current === controller) {
+        extractController.current = null;
+        setExtracting(false);
+      }
+    }
+  }
+  function resetArt(targetKind: ArtKind) {
+    if (targetKind === "bg") {
+      extractController.current?.abort();
+      extractController.current = null;
+      setExtracting(false);
+    }
+    error("");
+    update((old) => {
+      const next = { ...old };
+      delete next[targetKind];
+      return next;
+    });
+  }
+  const stageHint = currentArt
+    ? currentArt.seconds !== undefined
+      ? `已抽取 ${clock(currentArt.seconds)}（${currentArt.seconds} 秒）画面，点击「保存修改」生效`
+      : currentArt.fileName
+        ? `已选择本地图片「${currentArt.fileName}」，点击「保存修改」生效`
+        : currentArt.name
+          ? `已选择目录图片「${currentArt.name}」，点击「保存修改」生效`
+          : ""
+    : "";
   return (
     <div className="editorShade">
       <form
@@ -167,6 +283,7 @@ export function MetadataEditor({
         className="editor"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (extracting) return;
           wait(true);
           const payload: Record<string, unknown> = {
             id: item.id,
@@ -186,13 +303,16 @@ export function MetadataEditor({
                       .filter(Boolean)
                   : value;
           }
-          for (const [k, v] of Object.entries(art))
-            payload[k] = {
-              seconds: v.seconds,
-              data: v.data,
-              local: v.local,
-              name: v.name,
-            };
+          for (const [k, v] of Object.entries(art)) {
+            if (!v) continue;
+            payload[k] = v.data
+              ? { data: v.data }
+              : {
+                  seconds: v.seconds,
+                  local: v.local,
+                  name: v.name,
+                };
+          }
           await save("edit", payload);
           wait(false);
         }}
@@ -212,6 +332,7 @@ export function MetadataEditor({
               key={name}
               onClick={() => {
                 setLimit(12);
+                error("");
                 set(i);
               }}
             >
@@ -251,59 +372,174 @@ export function MetadataEditor({
             </>
           ) : (
             <>
-              <div className="artControls">
-                {" "}
-                <img
-                  className={kind}
-                  alt={tabs[tab][0]}
-                  src={art[kind]?.preview || cover(item, tab === 3)}
-                />
-                <div>
-                  {" "}
-                  <label>
-                    上传本地{tabs[tab][0]}
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={(e) => upload(e.target.files?.[0])}
-                    />
-                  </label>
-                  {["tv", "movie"].includes(item.kind) && (
-                    <div className="actions">
-                      <label>
-                        时间（秒）
+              <div className={`artControls ${kind}`}>
+                <div className={`artPreview ${kind}`}>
+                  <img
+                    className={kind}
+                    alt={tabs[tab][0]}
+                    src={currentArt?.preview || cover(item, tab === 3)}
+                  />
+                  {kind === "bg" && extracting ? (
+                    <div className="artMask" role="status" aria-live="polite">
+                      <Loader2 className="spin" size={20} />
+                      <span>正在抽帧…</span>
+                    </div>
+                  ) : (
+                    kind === "bg" &&
+                    currentArt?.seconds !== undefined && (
+                      <span className="artBadge">
+                        {clock(currentArt.seconds)}
+                      </span>
+                    )
+                  )}
+                </div>
+                <div className="artPanel">
+                  {canExtract && (
+                    <div className="frameBox">
+                      <div className="frameMeta">
+                        <label htmlFor={frameInputId}>从视频抽帧</label>
+                        <span>
+                          {parsedSeconds !== null
+                            ? clock(parsedSeconds)
+                            : "--:--"}
+                          {item.duration > 0
+                            ? ` / ${clock(item.duration)}`
+                            : ""}
+                        </span>
+                      </div>
+                      {item.duration > 0 && (
                         <input
-                          id="frame"
-                          type="number"
-                          min="0"
-                          max={item.duration}
-                          defaultValue={art[kind]?.seconds ?? 0}
-                          step=".1"
+                          type="range"
+                          className="frameRange"
+                          aria-label="选择抽帧时间点"
+                          min={0}
+                          max={maxSeconds}
+                          step={1}
+                          value={Math.min(sliderValue, maxSeconds)}
+                          onChange={(e) => {
+                            sliderDirty.current = true;
+                            error("");
+                            setFrameInput(e.target.value);
+                          }}
+                          onPointerUp={(e) => {
+                            if (!sliderDirty.current) return;
+                            sliderDirty.current = false;
+                            void extract(Number(e.currentTarget.value));
+                          }}
+                          onKeyUp={(e) => {
+                            if (
+                              !sliderDirty.current ||
+                              ![
+                                "ArrowLeft",
+                                "ArrowRight",
+                                "ArrowUp",
+                                "ArrowDown",
+                                "Home",
+                                "End",
+                              ].includes(e.key)
+                            )
+                              return;
+                            sliderDirty.current = false;
+                            void extract(Number(e.currentTarget.value));
+                          }}
                         />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          update({
-                            ...art,
-                            [kind]: {
-                              seconds: (
-                                document.querySelector(
-                                  "#frame",
-                                ) as HTMLInputElement
-                              ).valueAsNumber,
-                            },
-                          })
-                        }
-                      >
-                        从视频重抽帧
-                      </button>
+                      )}
+                      <div className="frameControls">
+                        <input
+                          id={frameInputId}
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="秒数或 分:秒"
+                          value={frameInput}
+                          aria-invalid={err ? true : undefined}
+                          onChange={(e) => {
+                            error("");
+                            setFrameInput(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void extract();
+                            }
+                          }}
+                        />
+                        {item.duration > 2 && (
+                          <button
+                            type="button"
+                            className="frameSecondary"
+                            disabled={extracting}
+                            title="随机时间并抽帧"
+                            onClick={() => {
+                              const next = randomFrameTime(
+                                item.duration,
+                                parsedSeconds ?? undefined,
+                              );
+                              void extract(next);
+                            }}
+                          >
+                            <Shuffle size={15} />
+                            随机
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="framePrimary"
+                          disabled={extracting}
+                          onClick={() => void extract()}
+                        >
+                          {extracting ? (
+                            <Loader2 className="spin" size={15} />
+                          ) : (
+                            <Camera size={15} />
+                          )}
+                          {extracting ? "抽帧中" : "抽帧"}
+                        </button>
+                      </div>
                     </div>
                   )}
-                  {art[kind]?.seconds !== undefined && (
-                    <small>保存时提取第 {art[kind].seconds} 秒画面</small>
+                  <div className="artTools">
+                    <div className="artUpload">
+                      <input
+                        id={uploadInputId}
+                        className="visually-hidden"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => {
+                          upload(e.target.files?.[0]);
+                          e.target.value = "";
+                        }}
+                      />
+                      <label htmlFor={uploadInputId} className="artUploadBtn">
+                        <Upload size={15} />
+                        上传本地{tabs[tab][0]}
+                      </label>
+                    </div>
+                    {currentArt && (
+                      <button
+                        type="button"
+                        className="artResetBtn"
+                        onClick={() => resetArt(kind)}
+                      >
+                        <RotateCcw size={14} />
+                        恢复原图
+                      </button>
+                    )}
+                  </div>
+                  {err || stageHint ? (
+                    <small
+                      className={err ? "artStatus error" : "artStatus"}
+                      role={err ? "alert" : "status"}
+                      aria-live="polite"
+                    >
+                      {err || stageHint}
+                    </small>
+                  ) : (
+                    kind === "cover" && (
+                      <small className="artStatus">
+                        支持 JPG、PNG、WebP（不超过 10 MB），建议 2:3 竖版海报，或直接从下方目录选择。
+                      </small>
+                    )
                   )}
-                  <p>{err}</p>
                 </div>
               </div>
               <div className="candidateSection">
@@ -318,8 +554,13 @@ export function MetadataEditor({
                         type="button"
                         key={x.idx}
                         title={x.name}
-                        aria-pressed={art[kind]?.local === x.idx}
+                        aria-pressed={currentArt?.local === x.idx}
                         onClick={() => {
+                          if (kind === "bg") {
+                            extractController.current?.abort();
+                            extractController.current = null;
+                            setExtracting(false);
+                          }
                           error("");
                           update({
                             ...art,
@@ -360,7 +601,7 @@ export function MetadataEditor({
           <button type="button" onClick={close}>
             取消
           </button>
-          <button disabled={busy} className="gold">
+          <button disabled={busy || extracting} className="gold">
             保存修改
           </button>
         </footer>

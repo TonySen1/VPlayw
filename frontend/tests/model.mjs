@@ -5,11 +5,28 @@ import {
   deviceName,
   remaining,
   clock,
+  parseFrameTime,
+  randomFrameTime,
   home,
   resumeEpisode,
   preferredSubtitle,
 } from "../src/model.ts";
 test("seek timestamps", () => assert.equal(clock(3661), "01:01:01"));
+test("frame timestamp parsing and clamping", () => {
+  assert.equal(parseFrameTime("1260", 2700), 1260);
+  assert.equal(parseFrameTime("21:00", 2700), 1260);
+  assert.equal(parseFrameTime("1:01:05.5", 5000), 3665.5);
+  assert.equal(parseFrameTime("01：02", 200), 62);
+  assert.equal(parseFrameTime("2700", 2700), 2699.5);
+  assert.equal(parseFrameTime("0", 2700), 0);
+  assert.equal(parseFrameTime("", 2700), null);
+  assert.equal(parseFrameTime("-5", 2700), null);
+  assert.equal(parseFrameTime("1:65", 2700), null);
+  assert.equal(parseFrameTime("abc", 2700), null);
+  const picked = randomFrameTime(1000, 500);
+  assert.ok(picked >= 80 && picked <= 880);
+  assert.equal(randomFrameTime(0), 0);
+});
 test("SRT conversion and VTT passthrough", () => {
   const text = subtitleText(
     "\uFEFF1\r\n00:00:01,200 --> 00:00:02,000\r\n你好, world",

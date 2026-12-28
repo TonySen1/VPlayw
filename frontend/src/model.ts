@@ -133,6 +133,44 @@ export const clock = (s: number) =>
     .slice(s >= 3600 ? 0 : 1)
     .map((n) => String(n || 0).padStart(2, "0"))
     .join(":");
+export function parseFrameTime(raw: string, duration = 0): number | null {
+  const text = raw.trim().replace(/：/g, ":");
+  if (!text) return null;
+  let seconds = NaN;
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    seconds = Number(text);
+  } else if (/^\d+(?::\d{1,2}){1,2}(?:\.\d+)?$/.test(text)) {
+    const parts = text.split(":");
+    const sec = Number(parts.pop());
+    if (sec >= 60) return null;
+    if (parts.length === 1) {
+      seconds = Number(parts[0]) * 60 + sec;
+    } else {
+      const min = Number(parts[1]);
+      if (min >= 60) return null;
+      seconds = Number(parts[0]) * 3600 + min * 60 + sec;
+    }
+  }
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds >= 864000)
+    return null;
+  if (Number.isFinite(duration) && duration > 0) {
+    const limit = duration > 1 ? Math.max(0, duration - 0.5) : duration;
+    seconds = Math.min(seconds, limit);
+  }
+  return Math.round(seconds * 10) / 10;
+}
+export function randomFrameTime(duration: number, current?: number): number {
+  if (!Number.isFinite(duration) || duration <= 2) return 0;
+  const min = Math.floor(duration * 0.08);
+  const max = Math.max(min, Math.floor(duration * 0.88));
+  if (max <= min) return min;
+  for (let i = 0; i < 6; i++) {
+    const pick = min + Math.floor(Math.random() * (max - min + 1));
+    if (current === undefined || Math.abs(pick - current) >= 3 || max - min < 6)
+      return pick;
+  }
+  return min + Math.floor((max - min) / 2);
+}
 export const code = (m: Media) =>
   m.kind === "tv"
     ? "S" +

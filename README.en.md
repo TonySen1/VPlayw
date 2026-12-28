@@ -32,11 +32,11 @@ Prebuilt multi-arch images support both `linux/amd64` and `linux/arm64`:
 
 ```text
 # GHCR (Recommended)
-ghcr.io/tonysen1/vplayw:0.1.1
+ghcr.io/tonysen1/vplayw:0.1.2
 ghcr.io/tonysen1/vplayw:latest
 
 # Docker Hub
-notfazess/vplayw:0.1.1
+notfazess/vplayw:0.1.2
 notfazess/vplayw:latest
 ```
 

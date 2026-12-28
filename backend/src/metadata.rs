@@ -129,6 +129,50 @@ fn convert(source: &Path, v: &V, out: &Path, avatar: bool) -> Result<()> {
     }
     Ok(())
 }
+fn clamp_frame_seconds(seconds: f64, duration: f64) -> Result<f64> {
+    if !seconds.is_finite() || !(0.0..864000.0).contains(&seconds) {
+        return Err(bad("抽帧时间错误"));
+    }
+    let clamped = if duration.is_finite() && duration > 0.0 {
+        let limit = if duration > 1.0 {
+            (duration - 0.5).max(0.0)
+        } else {
+            duration
+        };
+        seconds.min(limit)
+    } else {
+        seconds
+    };
+    Ok((clamped * 10.0).round() / 10.0)
+}
+pub fn extract_frame(source: &Path, duration: f64, v: &V) -> Result<V> {
+    let raw = v["seconds"].as_f64().ok_or_else(|| bad("抽帧时间错误"))?;
+    let mut sec = clamp_frame_seconds(raw, duration)?;
+    let tmp = Temp(PathBuf::from(format!("/config/art/{}.frame.jpg", uid())));
+    let first = convert(source, &json!({ "seconds": sec }), &tmp.0, false);
+    if first.is_err() && duration.is_finite() && duration > 2.0 && sec >= duration - 1.5 {
+        let fallback = ((duration - 2.0).max(0.0) * 10.0).round() / 10.0;
+        if (fallback - sec).abs() > f64::EPSILON {
+            sec = fallback;
+            convert(source, &json!({ "seconds": sec }), &tmp.0, false)?;
+        } else {
+            first?;
+        }
+    } else {
+        first?;
+    }
+    let bytes = fs::read(&tmp.0)?;
+    if bytes.is_empty() {
+        return Err(bad("未找到画面"));
+    }
+    if bytes.len() > 10 * 1024 * 1024 {
+        return Err(bad("抽帧图片过大"));
+    }
+    Ok(json!({
+        "data": STANDARD.encode(bytes),
+        "seconds": sec,
+    }))
+}
 pub fn edit(c: &mut Connection, id: i64, path: &Path, v: &V, art_only: bool) -> Result<()> {
     let mut fields = if art_only { json!({}) } else { patch(v)? };
     let mut pending = vec![];
@@ -339,6 +383,17 @@ pub fn avatar(c: &mut Connection, user: &api::User, v: &V) -> Result<()> {
     if old.len() == 32 && old.bytes().all(|b| b.is_ascii_hexdigit()) {
         let _ = fs::remove_file(format!("/config/art/avatar-{old}.jpg"));
     }
+    Ok(())
+}
+#[test]
+fn frame_time_clamping() -> Result<()> {
+    assert_eq!(clamp_frame_seconds(12.34, 120.0)?, 12.3);
+    assert_eq!(clamp_frame_seconds(120.0, 120.0)?, 119.5);
+    assert_eq!(clamp_frame_seconds(0.8, 0.8)?, 0.8);
+    assert_eq!(clamp_frame_seconds(25.0, 0.0)?, 25.0);
+    assert!(clamp_frame_seconds(-1.0, 120.0).is_err());
+    assert!(clamp_frame_seconds(f64::NAN, 120.0).is_err());
+    assert!(clamp_frame_seconds(900000.0, 120.0).is_err());
     Ok(())
 }
 #[test]
