@@ -1,0 +1,13 @@
+**
+!backend/
+!backend/Cargo.*
+!backend/src/
+!backend/src/**
+!frontend/
+!frontend/package*.json
+!frontend/src/
+!frontend/src/**
+!frontend/index.html
+!frontend/tsconfig.json
+
+.Codex/

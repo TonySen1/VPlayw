@@ -1,0 +1,9 @@
+services:
+  vplayw:
+    environment:
+      HWACCEL: ${HWACCEL:-nvenc}
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    gpus: all
+    # Intel VAAPI/QSV: set HWACCEL=vaapi or qsv, replace gpus with:
+    # devices:
+    #   - /dev/dri:/dev/dri

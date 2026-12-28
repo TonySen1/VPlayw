@@ -1,0 +1,15 @@
+services:
+  vplayw:
+    image: ${VPLAYW_IMAGE:-vplayw:local}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${VPLAYW_BIND:-127.0.0.1}:${VPLAYW_PORT:-8096}:8096"
+    volumes:
+      - config:/config
+      - ${VPLAYW_MEDIA:-./media}:/media:ro
+      - transcode:/transcode
+    stop_grace_period: 15s
+volumes:
+  config:
+  transcode:

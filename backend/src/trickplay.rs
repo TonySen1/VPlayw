@@ -1,0 +1,195 @@
+use super::*;
+use std::{
+    collections::{HashSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+    process::Stdio,
+    sync::{LazyLock, mpsc},
+};
+use tower::ServiceExt;
+const ROOT: &str = "/config/art/trickplay";
+struct Job {
+    file: PathBuf,
+    key: String,
+    duration: f64,
+}
+static ACTIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+static WORK: LazyLock<mpsc::SyncSender<Job>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::sync_channel::<Job>(8);
+    std::thread::spawn(move || {
+        for j in rx {
+            if let Err(e) = generate(&j) {
+                eprintln!("preview: {}", e.1);
+            }
+            ACTIVE.lock().unwrap().remove(&j.key);
+        }
+    });
+    tx
+});
+fn key(c: &Connection, id: i64) -> Result<String> {
+    let (path, stamp): (String, String) =
+        c.query_row("select path,stamp from media where id=?", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let mut h = DefaultHasher::new();
+    (path, stamp).hash(&mut h);
+    Ok(format!("{id}-{:016x}", h.finish()))
+}
+fn generate(j: &Job) -> Result<()> {
+    use wait_timeout::ChildExt;
+    fs::create_dir_all(ROOT)?;
+    let base = format!("{ROOT}/{}", j.key);
+    let step = (j.duration / 239.).max(0.25);
+    let log = fs::File::create(format!("{base}.log"))?;
+    let mut child=Command::new("ffmpeg").args(["-nostdin","-nostats","-y","-threads","2","-skip_frame","nokey","-protocol_whitelist","file","-format_whitelist",scan::FORMATS,"-i"]).arg(&j.file)
+ .args(["-map","0:V:0","-an","-sn","-vf",&format!("setpts=PTS-STARTPTS,select='isnan(prev_selected_t)+gte(t-prev_selected_t,{step})',scale=160:90,showinfo,tile=16x15"),"-frames:v","1","-q:v","4"]).arg(format!("{base}.jpg")).stderr(log).spawn()?;
+    let success = match child.wait_timeout(Duration::from_secs(600))? {
+        None => {
+            let _ = child.kill();
+            child.wait()?;
+            false
+        }
+        Some(status) => status.success(),
+    };
+    let log = fs::read_to_string(format!("{base}.log"))?;
+    let _ = fs::remove_file(format!("{base}.log"));
+    if !success {
+        let _ = fs::remove_file(format!("{base}.jpg"));
+        return Err(bad("抽帧失败"));
+    }
+    let frames: Vec<_> = log
+        .lines()
+        .filter_map(|s| {
+            s.split_once("pts_time:")?
+                .1
+                .split_whitespace()
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .take(240)
+        .enumerate()
+        .map(|(i, t)| json!({"time":t,"x":i%16*160,"y":i/16*90}))
+        .collect();
+    if !frames.is_empty() && fs::metadata(format!("{base}.jpg"))?.len() > 0 {
+        fs::write(
+            format!("{base}.tmp"),
+            json!({"key":j.key,"frames":frames}).to_string(),
+        )?;
+        fs::rename(format!("{base}.tmp"), format!("{base}.json"))?;
+    }
+    Ok(())
+}
+pub fn request(c: &Connection, u: &api::User, id: i64) -> Result<V> {
+    if !Settings::read(c)?.trickplay {
+        return Ok(json!({"disabled":true}));
+    }
+    let k = key(c, id)?;
+    let (file, m) = api::media(c, u, id)?;
+    if let Ok(raw) = fs::read(format!("{ROOT}/{k}.json"))
+        && Path::new(&format!("{ROOT}/{k}.jpg")).exists()
+    {
+        return Ok(serde_json::from_slice(&raw)?);
+    }
+    let mut active = ACTIVE.lock().unwrap();
+    if active.insert(k.clone())
+        && WORK
+            .try_send(Job {
+                file,
+                key: k.clone(),
+                duration: m["duration"].as_f64().unwrap_or_default(),
+            })
+            .is_err()
+    {
+        active.remove(&k);
+    }
+    Ok(json!({"pending":true}))
+}
+pub async fn image(
+    State(app): State<App>,
+    Param((id, k)): Param<(i64, String)>,
+    req: Request,
+) -> Result<Response> {
+    {
+        let c = db()?;
+        let u = api::auth(&app, req.headers(), &c)?;
+        if !Settings::read(&c)?.trickplay || key(&c, id)? != k {
+            return Err(denied());
+        }
+        api::media(&c, &u, id)?;
+    }
+    Ok(ServeFile::new(format!("{ROOT}/{k}.jpg"))
+        .oneshot(req)
+        .await
+        .unwrap()
+        .into_response())
+}
+pub fn stats() -> Result<V> {
+    fs::create_dir_all(ROOT)?;
+    let mut bytes = 0;
+    let mut count = 0;
+    for f in fs::read_dir(ROOT)?.flatten() {
+        bytes += f.metadata()?.len();
+        if f.path().extension().is_some_and(|e| e == "json") {
+            count += 1
+        }
+    }
+    Ok(json!({"bytes":bytes,"count":count}))
+}
+pub fn clean(c: &Connection) -> Result<()> {
+    let Ok(dir) = fs::read_dir(ROOT) else {
+        return Ok(());
+    };
+    for f in dir.flatten() {
+        let p = f.path();
+        let Some(k) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if matches!(
+            p.extension().and_then(|e| e.to_str()),
+            Some("jpg" | "json" | "log" | "tmp")
+        ) && let Some(id) = k.split('-').next().and_then(|s| s.parse().ok())
+            && !ACTIVE.lock().unwrap().contains(k)
+            && f.metadata()?
+                .modified()?
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs()
+                > 3600
+            && key(c, id).ok().as_deref() != Some(k)
+        {
+            let _ = fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+pub fn probe(out: &mut V) {
+    out["gpu"] = json!(
+        Command::new("nvidia-smi")
+            .args(["--query-gpu=name", "--format=csv,noheader"])
+            .output()
+            .ok()
+            .filter(|r| r.status.success())
+            .map(|r| String::from_utf8_lossy(&r.stdout).trim().to_owned())
+            .unwrap_or_else(|| "未检测到 NVIDIA GPU".into())
+    );
+    let mut encoders = vec!["CPU"];
+    for name in ["h264_nvenc", "h264_qsv", "h264_vaapi"] {
+        let mut cmd = Command::new("ffmpeg");
+        if name.ends_with("vaapi") {
+            cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+        }
+        cmd.args(["-f", "lavfi", "-i", "color=size=320x240"]);
+        if name.ends_with("vaapi") {
+            cmd.args(["-vf", "format=nv12,hwupload"]);
+        }
+        if cmd
+            .args(["-frames:v", "1", "-c:v", name, "-f", "null", "-"])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            encoders.push(name);
+        }
+    }
+    out["encoders"] = json!(encoders.join(" · "));
+}
