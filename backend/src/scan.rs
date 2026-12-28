@@ -205,6 +205,14 @@ impl Sidecars {
                             self.files.push((child.path(), depth, true))
                         }
                     }
+                } else if depth == 0 && t.is_dir() && subtitle_dir(&path) {
+                    for child in fs::read_dir(path).into_iter().flatten().flatten() {
+                        if child.file_type().is_ok_and(|x| x.is_file())
+                            && subtitle_ext(&extension(&child.path()))
+                        {
+                            self.files.push((child.path(), depth, false))
+                        }
+                    }
                 } else if t.is_file() {
                     self.files.push((path, depth, false))
                 }
@@ -241,7 +249,7 @@ impl Sidecars {
                 .to_lowercase();
             if !meta
                 && *depth == 0
-                && matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt")
+                && subtitle_ext(&ext)
                 && (base == stem || base.starts_with(&format!("{stem}.")))
             {
                 aux.push((0, path.clone()))
@@ -446,17 +454,23 @@ fn tmdb(key: &str, m: &mut V, art: &Path, bg: &Path, language: &str) -> Option<(
     }
     Some(())
 }
+fn subtitle_ext(ext: &str) -> bool {
+    matches!(ext, "srt" | "ass" | "ssa" | "vtt" | "smi" | "sami")
+}
+fn subtitle_dir(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        ["subs", "subtitles"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
+    })
+}
 fn movie_subtitles(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(t) = entry.file_type() else { continue };
         if t.is_file() {
             files.push(entry.path())
-        } else if t.is_dir()
-            && ["subs", "subtitles"]
-                .iter()
-                .any(|n| entry.file_name().eq_ignore_ascii_case(n))
-        {
+        } else if t.is_dir() && subtitle_dir(&entry.path()) {
             files.extend(
                 fs::read_dir(entry.path())
                     .into_iter()
@@ -467,7 +481,7 @@ fn movie_subtitles(dir: &Path) -> Vec<PathBuf> {
             )
         }
     }
-    files.retain(|x| matches!(extension(x).as_str(), "srt" | "ass" | "ssa" | "vtt"));
+    files.retain(|x| subtitle_ext(&extension(x)));
     files.sort();
     files
 }
@@ -500,6 +514,11 @@ fn track_info(s: &V, sub_index: usize) -> V {
         (l, t) => format!("{l} · {t} ({name})"),
     };
     let mut track = json!({"codec":codec,"index":s["index"],"label":label});
+    if s["codec_type"] == "audio" {
+        for field in ["channels", "profile", "sample_rate"] {
+            track[field] = s[field].clone();
+        }
+    }
     if s["codec_type"] == "subtitle" {
         track["sub_index"] = json!(sub_index);
         track["bitmap"] = json!(matches!(
@@ -509,6 +528,53 @@ fn track_info(s: &V, sub_index: usize) -> V {
     }
     track
 }
+fn record_color(m: &mut V, stream: &V) {
+    for field in [
+        "color_transfer",
+        "color_primaries",
+        "color_space",
+        "pix_fmt",
+    ] {
+        m[field] = stream[field].clone();
+    }
+    m["hdr"] = json!(matches!(
+        strval(&stream["color_transfer"]),
+        "smpte2084" | "arib-std-b67"
+    ));
+}
+
+// Older catalog entries lack color fields. Probe only the chosen video stream.
+pub fn ensure_color(p: &Path, m: &mut V) -> Result<()> {
+    if m["hdr"].is_boolean() {
+        return Ok(());
+    }
+    let index = m["videoIndex"]
+        .as_u64()
+        .map_or_else(|| "V:0".to_owned(), |i| i.to_string());
+    let raw = run(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                FORMATS,
+                "-select_streams",
+                &index,
+                "-show_entries",
+                "stream=color_transfer,color_primaries,color_space,pix_fmt",
+                "-of",
+                "json",
+            ])
+            .arg(p),
+        5,
+    )?;
+    let info: V = serde_json::from_slice(&raw)?;
+    record_color(m, &info["streams"][0]);
+    Ok(())
+}
+
 fn primary_video(streams: &[V], photo: bool) -> Option<&V> {
     streams.iter().find(|s| {
         s["codec_type"] == "video"
@@ -596,6 +662,8 @@ fn inspect(
         }
         m["codec"] = stream["codec_name"].clone();
         m["videoIndex"] = stream["index"].clone();
+        m["videoProfile"] = stream["profile"].clone();
+        record_color(&mut m, stream);
     }
     for s in streams {
         let t = track_info(s, subs.len());
@@ -614,7 +682,7 @@ fn inspect(
     for path in side {
         let name = path.file_name().unwrap().to_string_lossy();
         match extension(path).as_str() {
-            "srt" | "ass" | "ssa" | "vtt" => {
+            ext if subtitle_ext(ext) => {
                 let rel = path
                     .strip_prefix(p.parent().unwrap())
                     .map_err(|_| denied())?
@@ -743,7 +811,7 @@ fn sync_one(
     }
     let filename = p.to_string_lossy();
     let id = num(&l["id"]);
-    let mut stamp = format!("v5:{}", setting(c, "revision")?);
+    let mut stamp = format!("v7:{}", setting(c, "revision")?);
     for file in std::iter::once(&p).chain(&side) {
         let meta = file.metadata()?;
         stamp.push_str(&format!("{file:?}{}{:?}", meta.len(), meta.modified()?));
@@ -923,6 +991,25 @@ pub fn start(app: App, rx: std::sync::mpsc::Receiver<i64>) {
 mod tests {
     use super::*;
     #[test]
+    fn color_metadata() {
+        for (transfer, hdr) in [
+            ("smpte2084", true),
+            ("arib-std-b67", true),
+            ("bt709", false),
+            ("unknown", false),
+        ] {
+            let mut m = json!({});
+            record_color(
+                &mut m,
+                &json!({"color_transfer":transfer, "pix_fmt":"yuv420p10le", "color_primaries":"bt2020"}),
+            );
+            assert_eq!(m["hdr"], hdr);
+            assert_eq!(m["color_transfer"], transfer);
+            assert_eq!(m["pix_fmt"], "yuv420p10le");
+            assert_eq!(m["color_primaries"], "bt2020");
+        }
+    }
+    #[test]
     fn subtitle_tracks() {
         let t = track_info(
             &json!({"tags":{"language":"chi","title":"简体"},"codec_name":"subrip","codec_type":"subtitle"}),
@@ -943,6 +1030,9 @@ mod tests {
         for f in [
             "film.mp4",
             "different.srt",
+            "film.SMI",
+            "SuBs/film.zh.sami",
+            "Subtitles/other.smi",
             "SuBs/a.ssa",
             "Subtitles/b.VTT",
             "ignored.txt",
@@ -950,8 +1040,17 @@ mod tests {
             fs::write(dir.join(f), "").unwrap();
         }
         let files = movie_subtitles(&dir);
+        let (episode, _) = Sidecars::default().find(
+            &dir.join("film.mp4"),
+            &[dir.to_string_lossy().into_owned()],
+            true,
+            false,
+        );
+        assert_eq!(episode.len(), 2);
+        assert!(episode.contains(&dir.join("SuBs/film.zh.sami")));
+        assert!(episode.contains(&dir.join("film.SMI")));
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(files.len(), 3);
+        assert_eq!(files.len(), 6);
         assert!(files.contains(&dir.join("different.srt")));
         assert!(files.contains(&dir.join("SuBs/a.ssa")));
     }

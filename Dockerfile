@@ -21,7 +21,10 @@ COPY frontend/ .
 RUN npm run build
 
 FROM debian:bookworm-slim AS tools
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates tini && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg curl ca-certificates tini mesa-va-drivers \
+    $(if [ "$(dpkg --print-architecture)" = amd64 ]; then echo intel-media-va-driver i965-va-driver; fi) \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 FROM tools AS runtime
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility

@@ -35,6 +35,10 @@ export type Media = {
   height: number;
   ext: string;
   codec: string;
+  videoProfile?: string;
+  pix_fmt?: string;
+  color_transfer?: string;
+  hdr?: boolean;
   age: number;
   pos: number;
   watched: number;
@@ -204,12 +208,153 @@ export function resumeEpisode(group: Media[]) {
   );
 }
 export const resumable = (m: Media) => m.pos >= 5 && !m.watched;
+export function hevcCodec(m: Pick<Media, "videoProfile" | "pix_fmt" | "hdr">) {
+  return /main\s*10/i.test(m.videoProfile ?? "") ||
+    /10(?:le|be)$/.test(m.pix_fmt ?? "") ||
+    m.hdr
+    ? "hvc1.2.4.L153.B0"
+    : "hvc1.1.6.L153.B0";
+}
+
+export const streamQualities = ["original", "1440p", "1080p", "720p", "480p"];
+
+export function hdrDisplaySupported(
+  match: (query: string) => { matches: boolean } = (query) =>
+    window.matchMedia(query),
+) {
+  try {
+    return match("(dynamic-range: high)").matches === true;
+  } catch {
+    return false;
+  }
+}
+
+export function playerQualities(quality: string, compatible: boolean) {
+  return quality === "direct" || compatible
+    ? ["direct", ...streamQualities]
+    : streamQualities;
+}
+
+export function canDirect(
+  m: Media,
+  hdrDisplay = hdrDisplaySupported,
+  supports = (mime: string) =>
+    !!document.createElement("video").canPlayType(mime),
+) {
+  if (m.kind === "music" || m.kind === "photo") return true;
+  if (m.hdr && !hdrDisplay()) return false;
+  if (!["mp4", "m4v", "webm"].includes(m.ext)) return false;
+  const mime = m.ext === "webm" ? "video/webm" : "video/mp4";
+  const codecs: Record<string, string> = {
+    h264: "avc1.42E01E",
+    hevc: hevcCodec(m),
+    h265: hevcCodec(m),
+    vp8: "vp8",
+    vp9: "vp9",
+    av1: "av01.0.05M.08",
+    aac: "mp4a.40.2",
+    mp3: "mp3",
+    opus: "opus",
+    vorbis: "vorbis",
+  };
+  const tracks = [
+    m.codec,
+    ...m.audio.slice(0, 1).map((a) => a.codec || ""),
+  ].map((c) => codecs[c]);
+  return (
+    tracks.every(Boolean) &&
+    supports(mime + '; codecs="' + tracks.join(", ") + '"')
+  );
+}
+
+export async function hevcSupported(m: Media) {
+  const codec = hevcCodec(m);
+  const contentType = 'video/mp4; codecs="' + codec + '"';
+  try {
+    if (!globalThis.MediaSource?.isTypeSupported(contentType)) return false;
+    const info = await navigator.mediaCapabilities.decodingInfo({
+      type: "media-source",
+      video: {
+        contentType,
+        ...(m.hdr && {
+          colorGamut: "rec2020" as const,
+          transferFunction:
+            m.color_transfer === "arib-std-b67"
+              ? ("hlg" as const)
+              : ("pq" as const),
+        }),
+        width: m.width || 1920,
+        height: m.height || 1080,
+        bitrate: m.bitrate || 9000000,
+        framerate: 30,
+      },
+    });
+    return info.supported && info.powerEfficient;
+  } catch {
+    return false;
+  }
+}
+
+export function decodeSubtitle(bytes: Uint8Array) {
+  const [a, b] = bytes;
+  if (a === 255 && b === 254) return new TextDecoder("utf-16le").decode(bytes);
+  if (a === 254 && b === 255) return new TextDecoder("utf-16be").decode(bytes);
+  for (let i = 0; i < Math.min(128, bytes.length - 1); i += 2) {
+    if (bytes[i] === 60 && bytes[i + 1] === 0)
+      return new TextDecoder("utf-16le").decode(bytes);
+    if (bytes[i] === 0 && bytes[i + 1] === 60)
+      return new TextDecoder("utf-16be").decode(bytes);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("gb18030").decode(bytes);
+  }
+}
+
+function samiText(text: string) {
+  const points = Array.from(
+    text.matchAll(/<sync\b[^<>]*?\bstart\s*=\s*["']?([0-9]{1,12})[^<>]*>/gi),
+  );
+  const time = (ms: number) =>
+    [
+      Math.floor(ms / 3600000),
+      Math.floor(ms / 60000) % 60,
+      Math.floor(ms / 1000) % 60,
+    ]
+      .map((n) => String(n).padStart(2, "0"))
+      .join(":") +
+    "." +
+    String(ms % 1000).padStart(3, "0");
+  const cues: string[] = [];
+  points.forEach((point, i) => {
+    const start = Number(point[1]);
+    const next = points[i + 1];
+    const end = next ? Number(next[1]) : start + 3000;
+    const body = text
+      .slice(point.index! + point[0].length, next?.index)
+      .replace(/<(?:br|p)\b[^<>]*>/gi, "\n")
+      .replace(/<[^<>]*>/g, "")
+      .replace(/&(?:nbsp|#160|#xa0);?/gi, " ")
+      .replaceAll("-->", "--&gt;")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join("\n");
+    if (body && end > start)
+      cues.push(time(start) + " --> " + time(end) + "\n" + body);
+  });
+  if (!cues.length) throw new Error("未找到有效字幕时间轴");
+  return "WEBVTT\n\n" + cues.join("\n\n") + "\n\n";
+}
+
 export function subtitleText(raw: string) {
   const text = raw
     .replace(/^\uFEFF/, "")
     .replace(/\r\n?/g, "\n")
     .trim();
   if (/^WEBVTT(?:\s|$)/.test(text)) return text;
+  if (/<sync\b/i.test(text)) return samiText(text);
   let matched = false;
   const converted = text.replace(
     /^\s*(\d{1,2}:\d\d:\d\d)[,.](\d{3})\s*-->\s*(\d{1,2}:\d\d:\d\d)[,.](\d{3})/gm,

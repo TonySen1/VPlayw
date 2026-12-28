@@ -2,6 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   subtitleText,
+  decodeSubtitle,
+  hevcSupported,
+  hdrDisplaySupported,
+  streamQualities,
+  canDirect,
+  playerQualities,
+  hevcCodec,
   deviceName,
   remaining,
   clock,
@@ -11,6 +18,136 @@ import {
   resumeEpisode,
   preferredSubtitle,
 } from "../src/model.ts";
+test("SAMI decoding, clear cues and final cue duration", () => {
+  const raw =
+    "<SYNC Start='500'><P><font>中文<BR>字幕<sync start=2100><p>&nbsp;";
+  const expected = "WEBVTT\n\n00:00:00.500 --> 00:00:02.100\n中文\n字幕\n\n";
+  for (const bytes of [
+    Buffer.from(raw),
+    Buffer.from("\ufeff" + raw, "utf16le"),
+    Buffer.from("\ufeff" + raw, "utf16le").swap16(),
+    Buffer.from(
+      raw
+        .replace("中文", "\xd6\xd0\xce\xc4")
+        .replace("字幕", "\xd7\xd6\xc4\xbb"),
+      "latin1",
+    ),
+  ])
+    assert.equal(subtitleText(decodeSubtitle(bytes)), expected);
+  assert.match(
+    subtitleText("<sync start=1000>last"),
+    /01\.000 --> 00:00:04\.000\nlast/,
+  );
+  assert.throws(() => subtitleText("<SYNC Start=10>&nbsp;"));
+});
+test("HEVC Main10 profile and HDR metadata select 10-bit hvc1", () => {
+  for (const media of [
+    { videoProfile: "Main10" },
+    { videoProfile: "Main 10" },
+    { pix_fmt: "yuv420p10le" },
+    { hdr: true },
+  ])
+    assert.match(hevcCodec(media), /^hvc1\.2\.4\./);
+  assert.match(hevcCodec({ videoProfile: "Main" }), /^hvc1\.1\./);
+});
+test("HDR display requires an explicit high dynamic range match", () => {
+  assert.equal(
+    hdrDisplaySupported((query) => ({
+      matches: query === "(dynamic-range: high)",
+    })),
+    true,
+  );
+  assert.equal(
+    hdrDisplaySupported(() => ({ matches: false })),
+    false,
+  );
+  assert.equal(
+    hdrDisplaySupported(() => {
+      throw Error("unsupported");
+    }),
+    false,
+  );
+});
+test("1440p sits between original and 1080p in all streaming menus", () => {
+  assert.deepEqual(streamQualities, [
+    "original",
+    "1440p",
+    "1080p",
+    "720p",
+    "480p",
+  ]);
+});
+test("direct playback requires a compatible container, audio and display", () => {
+  const movie = {
+    kind: "movie",
+    ext: "mp4",
+    codec: "h264",
+    audio: [{ codec: "aac" }],
+  };
+  const yes = () => true;
+  const no = () => false;
+  assert.equal(canDirect(movie, no, yes), true);
+  assert.equal(canDirect(movie, no, no), false);
+  assert.equal(canDirect({ ...movie, ext: "mkv" }, yes, yes), false);
+  assert.equal(
+    canDirect({ ...movie, audio: [{ codec: "eac3" }] }, yes, yes),
+    false,
+  );
+  const hdr = { ...movie, codec: "hevc", hdr: true };
+  assert.equal(canDirect(hdr, no, yes), false);
+  assert.equal(canDirect(hdr, yes, yes), true);
+});
+test("direct option stays visible only for compatible or already direct playback", () => {
+  assert.deepEqual(playerQualities("original", false), streamQualities);
+  assert.deepEqual(playerQualities("1440p", true), [
+    "direct",
+    ...streamQualities,
+  ]);
+  assert.deepEqual(playerQualities("direct", false), [
+    "direct",
+    ...streamQualities,
+  ]);
+});
+test("HEVC requires MSE and efficient decoding", async (t) => {
+  const media = { videoProfile: "Main 10" };
+  assert.equal(await hevcSupported(media), false);
+  const mse = Object.getOwnPropertyDescriptor(globalThis, "MediaSource");
+  const caps = Object.getOwnPropertyDescriptor(navigator, "mediaCapabilities");
+  t.after(() => {
+    if (mse) Object.defineProperty(globalThis, "MediaSource", mse);
+    else delete globalThis.MediaSource;
+    if (caps) Object.defineProperty(navigator, "mediaCapabilities", caps);
+    else delete navigator.mediaCapabilities;
+  });
+  globalThis.MediaSource = {
+    isTypeSupported: (type) => type.includes("hvc1.2"),
+  };
+  const info = { supported: true, powerEfficient: false };
+  let probe;
+  Object.defineProperty(navigator, "mediaCapabilities", {
+    configurable: true,
+    value: {
+      decodingInfo: async ({ video }) => {
+        probe = video;
+        return info;
+      },
+    },
+  });
+  assert.equal(await hevcSupported(media), false);
+  info.powerEfficient = true;
+  assert.equal(await hevcSupported(media), true);
+  for (const [color_transfer, expected] of [
+    ["smpte2084", "pq"],
+    ["arib-std-b67", "hlg"],
+  ]) {
+    assert.equal(
+      await hevcSupported({ ...media, hdr: true, color_transfer }),
+      true,
+    );
+    assert.equal(probe.transferFunction, expected);
+    assert.equal(probe.colorGamut, "rec2020");
+  }
+});
 test("seek timestamps", () => assert.equal(clock(3661), "01:01:01"));
 test("frame timestamp parsing and clamping", () => {
   assert.equal(parseFrameTime("1260", 2700), 1260);

@@ -32,11 +32,11 @@
 
 ```text
 # GHCR（推荐）
-ghcr.io/tonysen1/vplayw:0.1.2
+ghcr.io/tonysen1/vplayw:0.1.3
 ghcr.io/tonysen1/vplayw:latest
 
 # Docker Hub
-notfazess/vplayw:0.1.2
+notfazess/vplayw:0.1.3
 notfazess/vplayw:latest
 ```
 

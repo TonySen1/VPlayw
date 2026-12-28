@@ -52,7 +52,7 @@ impl Settings {
             || !matches!(self.default_age, 0 | 8 | 12 | 16 | 18)
             || !matches!(
                 self.quality.as_str(),
-                "original" | "1080p" | "720p" | "480p"
+                "original" | "1440p" | "1080p" | "720p" | "480p"
             )
             || !matches!(
                 self.hardware.as_str(),
@@ -109,11 +109,12 @@ fn settings_round_trip() -> Result<()> {
     assert_eq!(Settings::read(&c)?.language, "zh-CN");
     Settings::update(
         &mut c,
-        &json!({"watch":false,"defaultAge":8,"preset":"fast"}),
+        &json!({"watch":false,"defaultAge":8,"preset":"fast","quality":"1440p"}),
     )?;
     assert!(Settings::update(&mut c, &json!({"days":0})).is_err());
     let s = Settings::read(&c)?;
     assert_eq!(s.default_age, 8);
+    assert_eq!(s.quality, "1440p");
     assert!(!s.watch);
     assert_eq!(s.days, 7);
     Ok(())

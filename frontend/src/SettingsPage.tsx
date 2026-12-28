@@ -7,6 +7,7 @@ import {
   cover,
   deviceName,
   defaults,
+  streamQualities,
   type Data,
   type Save,
   type Session,
@@ -76,7 +77,7 @@ const options: Record<string, Option[]> = {
       "quality",
       "流媒体质量",
       "自动模式优先使用浏览器直接播放。",
-      ["auto", "direct", "original", "1080p", "720p", "480p"],
+      ["auto", "direct", ...streamQualities],
     ],
     ["fallback", "自动回退转码", "直接播放失败时尝试 HLS。"],
   ],
@@ -109,12 +110,7 @@ const options: Record<string, Option[]> = {
     ],
   ],
   转码器: [
-    [
-      "quality",
-      "默认画质",
-      "不支持直接播放时使用。",
-      ["original", "1080p", "720p", "480p"],
-    ],
+    ["quality", "默认画质", "不支持直接播放时使用。", streamQualities],
     [
       "hardware",
       "硬件加速",

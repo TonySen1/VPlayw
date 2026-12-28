@@ -17,6 +17,11 @@ import {
   clock,
   code,
   cover,
+  decodeSubtitle,
+  hevcSupported,
+  hdrDisplaySupported,
+  canDirect,
+  playerQualities,
   preferredSubtitle,
   subtitleText,
   type Media,
@@ -170,9 +175,14 @@ export default function Player({
   async function loadLocal(file?: File) {
     if (!file) return;
     try {
-      if (!/\.(srt|vtt)$/i.test(file.name) || file.size > 10 * 1024 * 1024)
-        throw Error("请选择 10 MB 以内的 SRT 或 VTT 字幕");
-      const text = subtitleText(await file.text());
+      if (
+        !/\.(srt|vtt|smi|sami)$/i.test(file.name) ||
+        file.size > 10 * 1024 * 1024
+      )
+        throw Error("请选择 10 MB 以内的 SRT、VTT、SMI 或 SAMI 字幕");
+      const text = subtitleText(
+        decodeSubtitle(new Uint8Array(await file.arrayBuffer())),
+      );
       if (burnSub !== undefined) restart(pos.current);
       fail("");
       setLocal({ name: file.name, text });
@@ -197,6 +207,7 @@ export default function Player({
     video = useRef<HTMLVideoElement>(null),
     box = useRef<HTMLDivElement>(null);
   const direct = quality === "direct";
+  const [retry, setRetry] = useState<{ id: number; previous: string }>();
 
   const dragging = useRef(false);
   const seek = (s: number) => {
@@ -269,6 +280,8 @@ export default function Player({
     let sid = "",
       hls: Hls | undefined,
       dead = false,
+      retrying = false,
+      watchdog = 0,
       timer = 0;
     const stop = () => {
       if (sid) {
@@ -289,8 +302,33 @@ export default function Player({
     generated.current = 0;
     window.addEventListener("pagehide", leave);
     fail("");
-    api<Source>("start", { id: m.id, quality, audio, offset, burnSub })
+    const software = retry?.id === m.id;
+    const start = async () => {
+      const hdrDisplay = hdrDisplaySupported();
+      const hevc =
+        !software &&
+        (!m.hdr || hdrDisplay) &&
+        quality === "original" &&
+        burnSub === undefined &&
+        m.codec === "hevc" &&
+        Hls.isSupported() &&
+        (await hevcSupported(m));
+      if (dead) return;
+      return api<Source>("start", {
+        id: m.id,
+        quality,
+        audio,
+        offset,
+        burnSub,
+        hevc,
+        hdrDisplay,
+        software,
+        previous: software ? retry.previous : undefined,
+      });
+    };
+    start()
       .then((src) => {
+        if (!src) return;
         sid = src.sid;
         if (dead) {
           stop();
@@ -322,6 +360,28 @@ export default function Player({
           return;
         }
         if (!v) return;
+        const recover = (message: string) => {
+          if (dead || retrying) return;
+          clearTimeout(watchdog);
+          if (
+            !direct &&
+            !software &&
+            ((src.mode === "Direct Stream" && m.codec === "hevc") ||
+              (src.encoder && src.encoder !== "CPU"))
+          ) {
+            retrying = true;
+            notify("播放失败，已切换至 H.264 软件转码");
+            restart(pos.current);
+            setRetry({ id: m.id, previous: src.sid });
+          } else fail(message);
+        };
+        if (!direct) {
+          v.onloadeddata = () => clearTimeout(watchdog);
+          watchdog = window.setTimeout(() => {
+            if (v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
+              recover("起播超时，请切换画质或重试");
+          }, 20000);
+        }
         const ready = () => {
           if (dead) return;
           applySound();
@@ -335,11 +395,14 @@ export default function Player({
             notify("直接播放失败，已切换原画质（自动直传/转码）");
             restart(pos.current);
             setQuality("original");
-          } else fail("无法解码，请在设置中切换画质");
+          } else recover("无法解码，请在设置中切换画质");
         };
         if (!direct && Hls.isSupported()) {
           hls = new Hls({
             startPosition: 0,
+            initialLiveManifestSize: 1,
+            startFragPrefetch: true,
+            testBandwidth: false,
             liveSyncDurationCount: 99999,
             maxBufferLength: 25,
           });
@@ -348,7 +411,7 @@ export default function Player({
           });
 
           hls.on(Hls.Events.ERROR, (_, data) => {
-            if (data.fatal && !dead) fail("转码中断，请切换画质或重试");
+            if (data.fatal) recover("转码中断，请切换画质或重试");
           });
           hls.loadSource(src.url);
           hls.attachMedia(v);
@@ -359,18 +422,20 @@ export default function Player({
       });
     return () => {
       dead = true;
+      clearTimeout(watchdog);
       clearInterval(timer);
       window.removeEventListener("pagehide", leave);
       leave();
       if (v) {
         v.onloadedmetadata = null;
+        v.onloadeddata = null;
         v.onerror = null;
         hls?.destroy();
         v.removeAttribute("src");
         v.load();
       }
     };
-  }, [m.id, quality, audio, offset, burnSub]);
+  }, [m.id, quality, audio, offset, burnSub, retry]);
   useEffect(() => {
     const v = video.current;
     if (!v || sub < 0 || burnSub !== undefined) return;
@@ -655,9 +720,13 @@ export default function Player({
                 }
               }}
             >
-              {["direct", "original", "1080p", "720p", "480p"].map((q, i) => (
+              {playerQualities(quality, canDirect(m)).map((q) => (
                 <option value={q} key={q}>
-                  {["直接播放", "原画质（自动直传/转码）"][i] || q}
+                  {q === "direct"
+                    ? "直接播放"
+                    : q === "original"
+                      ? "原画质（自动直传/转码）"
+                      : q}
                 </option>
               ))}
             </select>
@@ -714,10 +783,10 @@ export default function Player({
             当前字幕 · {activeLabel || "关闭"}
           </small>
           <label className="localSub">
-            加载本地字幕 (.srt / .vtt)
+            加载本地字幕 (.srt / .vtt / .smi / .sami)
             <input
               type="file"
-              accept=".srt,.vtt"
+              accept=".srt,.vtt,.smi,.sami"
               onChange={(e) => {
                 void loadLocal(e.target.files?.[0]);
                 e.target.value = "";
@@ -758,32 +827,5 @@ export default function Player({
         </p>
       )}
     </div>
-  );
-}
-function canDirect(m: Media) {
-  if (m.kind === "music" || m.kind === "photo") return true;
-  if (!["mp4", "m4v", "webm"].includes(m.ext)) return false;
-  const mime = m.ext === "webm" ? "video/webm" : "video/mp4";
-  const codecs: Record<string, string> = {
-    h264: "avc1.42E01E",
-    hevc: "hvc1.1.6.L93.B0",
-    h265: "hvc1.1.6.L93.B0",
-    vp8: "vp8",
-    vp9: "vp9",
-    av1: "av01.0.05M.08",
-    aac: "mp4a.40.2",
-    mp3: "mp3",
-    opus: "opus",
-    vorbis: "vorbis",
-  };
-  const tracks = [
-    m.codec,
-    ...m.audio.slice(0, 1).map((a) => a.codec || ""),
-  ].map((c) => codecs[c]);
-  return (
-    tracks.every(Boolean) &&
-    !!document
-      .createElement("video")
-      .canPlayType(mime + '; codecs="' + tracks.join(", ") + '"')
   );
 }
