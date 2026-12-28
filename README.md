@@ -23,19 +23,27 @@
 - **家庭共享与管理**：Argon2 + HttpOnly Cookie 鉴权、多用户 4 位 PIN 切换、年龄分级控制、个人头像上传、实时活动面板监控与会话终止。
 - **在线备份与恢复**：内置 SQLite Online Backup 不停机热备（可选打包自定义头像与海报）、轻量 JSON 配置导出及合并/覆盖导入，恢复前自动校验完整性并保留安全快照。
 
-## 快速部署（Docker）
+## 快速部署（Docker / GHCR）
+
+预构建镜像同时支持 `linux/amd64` 与 `linux/arm64`：
+
+```text
+# GHCR
+ghcr.io/tonysen1/vplayw:0.1.0
+ghcr.io/tonysen1/vplayw:latest
+```
 
 需要 Docker 与 Docker Compose v2：
 
 ```sh
 # Linux / macOS
-VPLAYW_MEDIA=/path/to/media docker compose up -d --build
+VPLAYW_MEDIA=/path/to/media docker compose up -d
 ```
 
 ```powershell
 # Windows PowerShell
 $env:VPLAYW_MEDIA = 'D:/Media'
-docker compose up -d --build
+docker compose up -d
 ```
 
 默认监听本机 `http://127.0.0.1:8096`，首次访问创建管理员账户，并在侧栏「媒体库 +」添加 `/media` 下的子目录。

@@ -1,6 +1,6 @@
 services:
   vplayw:
-    image: ${VPLAYW_IMAGE:-vplayw:local}
+    image: ${VPLAYW_IMAGE:-ghcr.io/tonysen1/vplayw:latest}
     build: .
     restart: unless-stopped
     ports:
