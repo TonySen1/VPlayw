@@ -9,6 +9,7 @@
   <a href="https://github.com/TonySen1/VPlayw/network/members"><img src="https://img.shields.io/github/forks/TonySen1/VPlayw?style=flat&cacheSeconds=1800&label=Forks&color=f5a623&labelColor=15181e" alt="Forks"></a>
   <a href="https://github.com/TonySen1/VPlayw/releases"><img src="https://img.shields.io/github/v/release/TonySen1/VPlayw?style=flat&cacheSeconds=1800&label=Release&color=f5a623&labelColor=15181e" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/TonySen1/VPlayw?style=flat&cacheSeconds=1800&label=License&color=f5a623&labelColor=15181e" alt="License"></a>
+  <a href="https://hub.docker.com/r/notfazess/vplayw"><img src="https://img.shields.io/docker/pulls/notfazess/vplayw?style=flat&cacheSeconds=1800&label=Docker%20Pulls&color=f5a623&labelColor=15181e" alt="Docker Pulls"></a>
   <img src="https://img.shields.io/badge/Arch-amd64%20%7C%20arm64-f5a623?style=flat&labelColor=15181e" alt="Arch">
 </p>
 
@@ -23,14 +24,18 @@
 - **家庭共享与管理**：Argon2 + HttpOnly Cookie 鉴权、多用户 4 位 PIN 切换、年龄分级控制、个人头像上传、实时活动面板监控与会话终止。
 - **在线备份与恢复**：内置 SQLite Online Backup 不停机热备（可选打包自定义头像与海报）、轻量 JSON 配置导出及合并/覆盖导入，恢复前自动校验完整性并保留安全快照。
 
-## 快速部署（Docker / GHCR）
+## 快速部署（Docker / GHCR & Docker Hub）
 
 预构建镜像同时支持 `linux/amd64` 与 `linux/arm64`：
 
 ```text
-# GHCR
+# GHCR（推荐）
 ghcr.io/tonysen1/vplayw:0.1.0
 ghcr.io/tonysen1/vplayw:latest
+
+# Docker Hub
+notfazess/vplayw:0.1.0
+notfazess/vplayw:latest
 ```
 
 需要 Docker 与 Docker Compose v2：
