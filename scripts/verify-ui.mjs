@@ -50,6 +50,8 @@ try {
   let candidates = 0,
     refresh = false,
     failSearch = false;
+  let releaseStart;
+  const startGate = new Promise((resolve) => (releaseStart = resolve));
   await page.route("**/*", async (route) => {
     const r = route.request(),
       path = new URL(r.url()).pathname;
@@ -119,6 +121,8 @@ try {
         candidates++;
         break;
       case "start":
+        await startGate;
+        return route.fulfill({ status: 503, json: { error: "fixture" } });
       case "trickplay":
         return route.fulfill({ status: 503, json: { error: "fixture" } });
       case "diagnostics":
@@ -239,7 +243,23 @@ try {
   await visible(".genrePicker");
   await click(".expandFilters");
   await click(".grid .quick");
+  const busy = el(".cinema .playerBusy");
+  const idle = () => busy.waitFor({ state: "detached" });
+  const checkBusy = async () => {
+    await busy.waitFor();
+    await page.waitForFunction(() => {
+      const node = document.querySelector(".cinema .playerBusy");
+      return node && getComputedStyle(node).opacity === "1";
+    });
+    assert.equal(
+      await busy.evaluate((node) => getComputedStyle(node).pointerEvents),
+      "none",
+    );
+  };
+  await checkBusy();
+  releaseStart();
   await visible(".cinema .playerError");
+  await idle();
   await click(".playerError button:text('关闭')");
   await shot("video");
   assert.equal(await el(".timeReadout").textContent(), "21:30 / 02:00:00");
@@ -281,12 +301,34 @@ try {
       (node) => node === document.activeElement,
     ),
   );
+  await idle();
+  await el(".cinema video").dispatchEvent("waiting");
+  await checkBusy();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(
+    await el(".playerSpinner").evaluate(
+      (node) => getComputedStyle(node, "::before").animationName,
+    ),
+    "playerPulse",
+  );
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await el(".cinema video").dispatchEvent("canplay");
+  await idle();
+  await el(".cinema video").dispatchEvent("seeking");
+  await checkBusy();
   // Use a local video stream after the failed start fixture.
   await el(".cinema video").evaluate((video) => {
     const canvas = document.createElement("canvas");
     canvas.getContext("2d").fillRect(0, 0, 10, 10);
     video.srcObject = canvas.captureStream();
   });
+  await idle();
+  await el(".cinema video").dispatchEvent("seeking");
+  await idle();
+  await el(".cinema video").dispatchEvent("waiting");
+  await checkBusy();
+  await el(".cinema video").dispatchEvent("seeked");
+  await idle();
   // Native text tracks live in a closed shadow tree. Check the compiled
   // rules against the real video and its current controls state.
   const expectCaptions = async (offset) => {
@@ -334,8 +376,11 @@ try {
       "none",
     );
   };
+  await el(".cinema video").dispatchEvent("waiting");
+  await checkBusy();
   await click('.cinema [aria-label="播放"]');
   await visible('.cinema [aria-label="暂停"]');
+  await idle();
   await expectQuiet();
   await page.mouse.move(30, 40);
   await visible(".cinema:not(.quiet)");

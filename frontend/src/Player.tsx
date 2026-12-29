@@ -84,8 +84,14 @@ export default function Player({
   const [quality, setQuality] = useState(() =>
     initialQuality(m, prefs.quality, defaultQuality, sub, prefs.hdrDirect),
   );
-  const [error, fail] = useState(""),
-    [settings, show] = useState(false);
+  const isVideo = !music && !photo;
+  const [buffering, setBuffering] = useState(false);
+  const [error, setError] = useState("");
+  function fail(message: string) {
+    if (message) setBuffering(false);
+    setError(message);
+  }
+  const [settings, show] = useState(false);
   const [paused, pause] = useState(true);
   const [notice, notify] = useState("");
   const [count, countdown] = useState<number | null>(null),
@@ -396,6 +402,7 @@ export default function Player({
     window.addEventListener("pagehide", leave);
     document.addEventListener("visibilitychange", visibility);
     fail("");
+    setBuffering(isVideo);
     const start = async (previous: string) => {
       if (dead) return;
       if (!direct && !music && !photo) {
@@ -728,7 +735,20 @@ export default function Player({
               pause(true);
               flush.current();
             }}
+            onWaiting={() => setBuffering(isVideo && !error)}
+            onSeeking={({ currentTarget }) => {
+              if (currentTarget.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+                setBuffering(isVideo && !error);
+            }}
+            onPlaying={() => setBuffering(false)}
+            onCanPlay={() => setBuffering(false)}
+            onError={() => setBuffering(false)}
             onSeeked={(event) => {
+              if (
+                event.currentTarget.readyState >=
+                HTMLMediaElement.HAVE_CURRENT_DATA
+              )
+                setBuffering(false);
               pos.current =
                 event.currentTarget.currentTime + (direct ? 0 : offset);
               flush.current();
@@ -747,6 +767,11 @@ export default function Player({
               syncTime(pos.current);
             }}
           />
+          {isVideo && buffering && !error && (
+            <div className="playerBusy" role="status" aria-label="正在缓冲视频">
+              <span className="playerSpinner" aria-hidden="true" />
+            </div>
+          )}
           <div className="controls">
             {chapterOpen && (
               <section className="chapterBar" aria-label="章节选择">

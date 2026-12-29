@@ -27,6 +27,57 @@
   background: linear-gradient(transparent, #000d);
   font-variant-numeric: tabular-nums;
 }
+.playerBusy {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 1;
+  animation: playerBusyIn 120ms ease-out 150ms backwards;
+}
+.playerSpinner {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgba(12, 13, 18, 0.58);
+  backdrop-filter: blur(4px);
+}
+.playerSpinner::before {
+  content: "";
+  width: 26px;
+  height: 26px;
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: playerSpin 0.85s linear infinite;
+}
+@keyframes playerBusyIn {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes playerSpin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* The later responsive layer disables all animations, including the delay. */
+  .playerBusy {
+    animation: playerBusyIn 120ms ease-out 150ms backwards !important;
+  }
+  .playerSpinner::before {
+    animation: playerPulse 1.6s ease-in-out infinite alternate !important;
+  }
+  @keyframes playerPulse {
+    to {
+      opacity: 0.5;
+    }
+  }
+}
 .controls input[type="range"] {
   flex: 1;
   padding: 0;
@@ -124,6 +175,7 @@
 }
 .cinema .controls,
 .cinema .playing {
+  z-index: 2;
   transition:
     opacity 0.32s,
     visibility 0.32s;
@@ -138,7 +190,6 @@
   transition: none;
 }
 .cinema .controls:has(.chapterBar) {
-  z-index: 2;
   background: #191b20f5;
 }
 .chapterBar {
