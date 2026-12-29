@@ -58,6 +58,7 @@ export type Media = {
   track?: string;
   artist?: string;
   art: string;
+  reuseCover?: boolean;
   customCover?: string;
   customBg?: string;
   sortTitle?: string;
@@ -80,6 +81,7 @@ export type User = {
   age: number;
 };
 export type Data = {
+  catalogRevision?: number;
   totals?: number[];
   recent?: Media[];
   version: string;
@@ -112,7 +114,10 @@ export type Data = {
   tmdb: boolean;
   interval: string;
 };
-type Artwork = Pick<Media, "id" | "art" | "customCover" | "customBg">;
+type Artwork = Pick<
+  Media,
+  "id" | "art" | "customCover" | "customBg" | "reuseCover"
+>;
 export type Session = Artwork & {
   sid: string;
   user: string;
@@ -140,8 +145,33 @@ export async function api<T = unknown>(
   });
   if (res.status === 401) window.dispatchEvent(new Event("locked"));
   if (!res.ok)
-    throw Error((await res.json().catch(() => null))?.error || "请求失败");
+    throw Object.assign(
+      Error((await res.json().catch(() => null))?.error || "请求失败"),
+      { status: res.status },
+    );
   return res.json();
+}
+export function genreTags(raw?: string) {
+  return (raw ?? "")
+    .split(/[/,、;]/)
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+}
+export function heartbeatDelay(status: number | undefined, failures: number) {
+  if ([401, 403, 404, 410].includes(status ?? 0) || failures > 4) return null;
+  return failures ? 1000 * 2 ** (failures - 1) : 5000;
+}
+export function shouldReportProgress(
+  last: number,
+  pos: number,
+  paused: boolean,
+  force: boolean,
+) {
+  return (
+    Number.isFinite(pos) &&
+    pos !== last &&
+    (force || (!paused && Math.abs(pos - last) >= 3))
+  );
 }
 export const clock = (s: number) =>
   [Math.floor(s / 3600), Math.floor((s % 3600) / 60), Math.floor(s % 60)]
@@ -188,6 +218,18 @@ export function randomFrameTime(duration: number, current?: number): number {
   }
   return min + Math.floor((max - min) / 2);
 }
+// Only tidy unambiguous suffixes. Keep the original title in edits and requests.
+export function displayTitle(m: Pick<Media, "kind" | "title">) {
+  const title =
+    m.title
+      .replace(/\s*\[[\w-]{11}\]\s*$/u, "")
+      .replace(/(?:\s+#[^\s#]+){2,}\s*$/u, "")
+      .replace(/\s*\[[\w-]{11}\]\s*$/u, "")
+      .trim() || m.title;
+  return m.kind === "tv" && /^\d+$/.test(title)
+    ? "第 " + Number(title) + " 集"
+    : title;
+}
 export const code = (m: Media) =>
   m.kind === "tv"
     ? "S" +
@@ -200,7 +242,8 @@ export const cover = (m: Artwork, bg = false) =>
   m.id +
   (bg ? "/bg" : "/cover") +
   "?v=" +
-  ((bg ? m.customBg : m.customCover) || m.art);
+  ((bg ? m.customBg || (m.reuseCover && m.customCover) : m.customCover) ||
+    m.art);
 export const episodes = (items: Media[], m: Media) =>
   items
     .filter((x) => x.kind === "tv" && x.show === m.show && x.lib === m.lib)
@@ -221,185 +264,8 @@ export function resumeEpisode(group: Media[]) {
   );
 }
 export const resumable = (m: Media) => m.pos >= 5 && !m.watched;
-export function hevcCodec(m: Pick<Media, "videoProfile" | "pix_fmt" | "hdr">) {
-  return /main\s*10/i.test(m.videoProfile ?? "") ||
-    /10(?:le|be)$/.test(m.pix_fmt ?? "") ||
-    m.hdr
-    ? "hvc1.2.4.L153.B0"
-    : "hvc1.1.6.L153.B0";
-}
-
 export const streamQualities = ["original", "1440p", "1080p", "720p", "480p"];
 
-export function hdrDisplaySupported(
-  match: (query: string) => { matches: boolean } = (query) =>
-    window.matchMedia(query),
-) {
-  try {
-    return match("(dynamic-range: high)").matches === true;
-  } catch {
-    return false;
-  }
-}
-
-export function playerQualities(quality: string, compatible: boolean) {
-  return quality === "direct" || compatible
-    ? ["direct", ...streamQualities]
-    : streamQualities;
-}
-
-export function initialQuality(
-  m: Media,
-  preferred: string,
-  fallback: string,
-  sub: number,
-) {
-  if (m.kind === "music" || m.kind === "photo") return "direct";
-  if (preferred !== "auto" && preferred !== "direct") return preferred;
-  if (!canDirect(m)) return fallback;
-  return m.subs[sub]?.bitmap ? "original" : "direct";
-}
-
-export function canDirect(
-  m: Media,
-  hdrDisplay = hdrDisplaySupported,
-  supports = (mime: string) =>
-    !!document.createElement("video").canPlayType(mime),
-) {
-  if (m.kind === "music" || m.kind === "photo") return true;
-  if (m.hdr && !hdrDisplay()) return false;
-  if (!["mp4", "m4v", "webm"].includes(m.ext)) return false;
-  const mime = m.ext === "webm" ? "video/webm" : "video/mp4";
-  const codecs: Record<string, string> = {
-    h264: "avc1.42E01E",
-    hevc: hevcCodec(m),
-    h265: hevcCodec(m),
-    vp8: "vp8",
-    vp9: "vp9",
-    av1: "av01.0.05M.08",
-    aac: "mp4a.40.2",
-    mp3: "mp3",
-    opus: "opus",
-    vorbis: "vorbis",
-  };
-  const tracks = [
-    m.codec,
-    ...m.audio.slice(0, 1).map((a) => a.codec || ""),
-  ].map((c) => codecs[c]);
-  return (
-    tracks.every(Boolean) &&
-    supports(mime + '; codecs="' + tracks.join(", ") + '"')
-  );
-}
-
-export async function hevcSupported(m: Media) {
-  const codec = hevcCodec(m);
-  const contentType = 'video/mp4; codecs="' + codec + '"';
-  try {
-    if (!globalThis.MediaSource?.isTypeSupported(contentType)) return false;
-    const info = await navigator.mediaCapabilities.decodingInfo({
-      type: "media-source",
-      video: {
-        contentType,
-        ...(m.hdr && {
-          colorGamut: "rec2020" as const,
-          transferFunction:
-            m.color_transfer === "arib-std-b67"
-              ? ("hlg" as const)
-              : ("pq" as const),
-        }),
-        width: m.width || 1920,
-        height: m.height || 1080,
-        bitrate: m.bitrate || 9000000,
-        framerate: 30,
-      },
-    });
-    return info.supported && info.powerEfficient;
-  } catch {
-    return false;
-  }
-}
-
-export function decodeSubtitle(bytes: Uint8Array) {
-  const [a, b] = bytes;
-  if (a === 255 && b === 254) return new TextDecoder("utf-16le").decode(bytes);
-  if (a === 254 && b === 255) return new TextDecoder("utf-16be").decode(bytes);
-  for (let i = 0; i < Math.min(128, bytes.length - 1); i += 2) {
-    if (bytes[i] === 60 && bytes[i + 1] === 0)
-      return new TextDecoder("utf-16le").decode(bytes);
-    if (bytes[i] === 0 && bytes[i + 1] === 60)
-      return new TextDecoder("utf-16be").decode(bytes);
-  }
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return new TextDecoder("gb18030").decode(bytes);
-  }
-}
-
-function samiText(text: string) {
-  const points = Array.from(
-    text.matchAll(/<sync\b[^<>]*?\bstart\s*=\s*["']?([0-9]{1,12})[^<>]*>/gi),
-  );
-  const time = (ms: number) =>
-    [
-      Math.floor(ms / 3600000),
-      Math.floor(ms / 60000) % 60,
-      Math.floor(ms / 1000) % 60,
-    ]
-      .map((n) => String(n).padStart(2, "0"))
-      .join(":") +
-    "." +
-    String(ms % 1000).padStart(3, "0");
-  const cues: string[] = [];
-  points.forEach((point, i) => {
-    const start = Number(point[1]);
-    const next = points[i + 1];
-    const end = next ? Number(next[1]) : start + 3000;
-    const body = text
-      .slice(point.index! + point[0].length, next?.index)
-      .replace(/<(?:br|p)\b[^<>]*>/gi, "\n")
-      .replace(/<[^<>]*>/g, "")
-      .replace(/&(?:nbsp|#160|#xa0);?/gi, " ")
-      .replaceAll("-->", "--&gt;")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .join("\n");
-    if (body && end > start)
-      cues.push(time(start) + " --> " + time(end) + "\n" + body);
-  });
-  if (!cues.length) throw new Error("未找到有效字幕时间轴");
-  return "WEBVTT\n\n" + cues.join("\n\n") + "\n\n";
-}
-
-export function subtitleText(raw: string) {
-  const text = raw
-    .replace(/^\uFEFF/, "")
-    .replace(/\r\n?/g, "\n")
-    .trim();
-  if (/^WEBVTT(?:\s|$)/.test(text)) return text;
-  if (/<sync\b/i.test(text)) return samiText(text);
-  let matched = false;
-  const converted = text.replace(
-    /^\s*(\d{1,2}:\d\d:\d\d)[,.](\d{3})\s*-->\s*(\d{1,2}:\d\d:\d\d)[,.](\d{3})/gm,
-    (line, start, ms, end, last) => {
-      matched = true;
-      return line.replace(
-        line.trimStart(),
-        start.padStart(8, "0") +
-          "." +
-          ms +
-          " --> " +
-          end.padStart(8, "0") +
-          "." +
-          last,
-      );
-    },
-  );
-  if (!matched) throw new Error("未找到有效字幕时间轴");
-  return "WEBVTT\n\n" + converted + "\n";
-}
 export function deviceName(ua: string) {
   const ios = /iPhone|iPad|iPod|Macintosh.*Mobile/i.test(ua);
   const os = ios
@@ -434,118 +300,6 @@ export function remaining(seconds: number) {
     (min % 60 ? (min % 60) + " 分" : "")
   );
 }
-export function preferredSubtitle(subs: Media["subs"], language: string) {
-  const match = /^(zh|chi|zho)(-|$)/i.test(language)
-    ? /中文|汉语|简体|繁体|簡體|繁體|国语|双语|中字|(?:^|[^a-z])(?:zh|zho|chi|chs|cht|chinese|cmn|hans|hant|zhcn|zhhans|zhtw|chseng|chteng|zheng)(?![a-z])/i
-    : /^(en|eng)(-|$)/i.test(language)
-      ? /英语|英文|(?:^|[^a-z])(?:en|eng|english|chseng|chteng|zheng)(?![a-z])/i
-      : null;
-  if (!match) return -1;
-  const matches = (x: Media["subs"][number]) =>
-    !x.bitmap &&
-    match.test(x.label.normalize("NFKC").replace(/([a-z])([A-Z])/g, "$1 $2"));
-  const ext = subs.findIndex((x) => x.external && matches(x));
-  return ext >= 0 ? ext : subs.findIndex(matches);
-}
-type SubtitleChoice = {
-  id: number;
-  series?: string;
-  track: "off" | Media["subs"][number];
-};
-
-function seriesKey(m: Media) {
-  const show = m.show?.trim();
-  return m.kind === "tv" && show ? m.lib + ":" + show : undefined;
-}
-
-// Newest first. The latest selection in a series also serves as its default.
-function subtitleHistory(): SubtitleChoice[] {
-  try {
-    const data = JSON.parse(localStorage.getItem("vp.subs") || "[]");
-    if (Array.isArray(data))
-      return data
-        .slice(0, 200)
-        .filter(
-          (entry) =>
-            Number.isInteger(entry?.id) &&
-            (entry.track === "off" || typeof entry.track?.label === "string"),
-        );
-  } catch {
-    // Storage can be disabled or contain malformed JSON.
-  }
-  return [];
-}
-
-export function rememberSubtitle(m: Media, index: number) {
-  const track = m.subs[index];
-  if (index !== -1 && !track) return;
-  const choice: SubtitleChoice = {
-    id: m.id,
-    series: seriesKey(m),
-    track:
-      index === -1
-        ? "off"
-        : {
-            label: track.label,
-            external: track.external,
-            bitmap: track.bitmap,
-            sub_index: track.sub_index,
-          },
-  };
-  const history = subtitleHistory().filter((entry) => entry.id !== m.id);
-  try {
-    localStorage.setItem(
-      "vp.subs",
-      JSON.stringify([choice, ...history].slice(0, 200)),
-    );
-  } catch {
-    // Quota and privacy restrictions must not interrupt playback.
-  }
-}
-
-function episodeLabel(label: string) {
-  return label
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/s\d+e\d+|第\s*\d+\s*集|\d+/g, "#")
-    .replace(/\.(srt|smi|sami|vtt|ass|ssa)$/, "");
-}
-
-export function restoredSubtitle(m: Media, language: string) {
-  const history = subtitleHistory();
-  const series = seriesKey(m);
-  const saved =
-    history.find((entry) => entry.id === m.id) ??
-    (series ? history.find((entry) => entry.series === series) : undefined);
-  const track = saved?.track;
-  if (track === "off") return -1;
-  if (track) {
-    const candidates = m.subs.filter(
-      (s) => !!s.external === !!track.external && !!s.bitmap === !!track.bitmap,
-    );
-    const same = candidates.filter((s) => s.label === track.label);
-    const exact = same.find((s) => s.sub_index === track.sub_index) ?? same[0];
-    if (exact) return m.subs.indexOf(exact);
-    if (track.external && saved.id !== m.id) {
-      const label = episodeLabel(track.label);
-      const related = candidates.find((s) => episodeLabel(s.label) === label);
-      if (related) return m.subs.indexOf(related);
-      // Episode titles can change the whole filename. Match the saved language
-      // before considering an unlabelled, single external track.
-      const lang = ["zh", "en"].find(
-        (code) => preferredSubtitle([track], code) === 0,
-      );
-      if (lang) {
-        const match = preferredSubtitle(candidates, lang);
-        if (match >= 0) return m.subs.indexOf(candidates[match]);
-      } else if (candidates.length === 1) {
-        return m.subs.indexOf(candidates[0]);
-      }
-    }
-  }
-  return preferredSubtitle(m.subs, language);
-}
-
 export function home(items: Media[]) {
   const recent = [...items].sort((a, b) => b.updated - a.updated);
   const seen = new Set<string>(),
@@ -611,4 +365,4 @@ export type Save = (
   op: string,
   payload?: unknown,
   stay?: boolean,
-) => Promise<void>;
+) => Promise<boolean>;

@@ -1,5 +1,5 @@
 import { Avatar } from "./Profile";
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronDown,
@@ -12,10 +12,6 @@ import {
   Ellipsis,
 } from "lucide-react";
 import type { Data, Lib, Save } from "./model";
-function focusMenu(node: HTMLDivElement | null) {
-  node?.querySelector("button")?.focus({ preventScroll: true });
-}
-
 export function Popup({
   label,
   children,
@@ -30,12 +26,32 @@ export function Popup({
   cls?: string;
 }) {
   const [anchor, show] = useState<HTMLButtonElement>();
-  useEffect(() => {
+  const popup = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
     if (!anchor) return;
+    const node = popup.current!;
+    function align() {
+      const r = anchor!.getBoundingClientRect();
+      const w = node.offsetWidth;
+      const left =
+        cls === "identity" || cls === "cardMenu" ? r.right - w : r.left;
+      node.style.left = Math.max(8, Math.min(innerWidth - w - 8, left)) + "px";
+      const below = innerHeight - r.bottom - 12,
+        above = r.top - 12;
+      const up = below < Math.min(320, node.scrollHeight) && above > below;
+      node.style.maxHeight = Math.max(0, up ? above : below) + "px";
+      node.style.top = up ? "auto" : r.bottom + 4 + "px";
+      node.style.bottom = up ? innerHeight - r.top + 4 + "px" : "auto";
+    }
+    align();
+    node
+      .querySelector<HTMLElement>("input,button:not(:disabled)")
+      ?.focus({ preventScroll: true });
+    window.addEventListener("resize", align);
     const outside = (e: Event) => {
       if (
         !anchor.contains(e.target as Node) &&
-        !(e.target as Element).closest?.(".popup")
+        !node.contains(e.target as Node)
       )
         show(undefined);
     };
@@ -50,16 +66,16 @@ export function Popup({
     window.addEventListener("keydown", esc, true);
     window.addEventListener("scroll", outside, true);
     return () => {
+      window.removeEventListener("resize", align);
       window.removeEventListener("pointerdown", outside);
       window.removeEventListener("keydown", esc, true);
       window.removeEventListener("scroll", outside, true);
     };
-  }, [anchor]);
-  const r = anchor?.getBoundingClientRect();
+  }, [anchor, cls]);
   return (
     <>
       <button
-        title={title}
+        title={title ?? label}
         aria-label={label}
         aria-expanded={!!anchor}
         className={"more " + cls}
@@ -67,18 +83,17 @@ export function Popup({
       >
         {trigger || <Ellipsis />}
       </button>
-      {r &&
+      {anchor &&
         createPortal(
           <div
             className="popup"
-            style={{
-              left: Math.max(8, Math.min(innerWidth - 248, r.right - 230)),
-              ...(r.bottom > innerHeight - 260
-                ? { bottom: innerHeight - r.top }
-                : { top: r.bottom + 5 }),
+            ref={popup}
+            onClick={(e) => {
+              if ((e.target as Element).closest("button")) {
+                anchor.focus({ preventScroll: true });
+                show(undefined);
+              }
             }}
-            onClick={() => show(undefined)}
-            ref={focusMenu}
           >
             {children}
           </div>,

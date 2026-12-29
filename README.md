@@ -94,6 +94,14 @@ HWACCEL=vaapi docker compose -f docker-compose.yml -f docker-compose.hwaccel.yml
 
 NVIDIA 主机启用 `docker-compose.hwaccel.yml` 中的 GPU 透传配置（镜像已内置 `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`）。
 
+从源码构建时默认使用 `full`。可通过 `docker build --build-arg HWACCEL_VARIANT=standard -t vplayw:standard .` 构建精简版。`standard` 和 `nvidia` 都省去 VAAPI 驱动，NVIDIA 宿主机需通过 NVIDIA Container Toolkit 注入驱动。`intel` 和 `full` 包含 Mesa，amd64 还包含 Intel 驱动。用 Compose 构建 NVIDIA 版本时可运行
+
+```sh
+HWACCEL_VARIANT=nvidia VPLAYW_IMAGE=vplayw:nvidia docker compose -f docker-compose.yml -f docker-compose.hwaccel.yml build vplayw
+```
+
+为兼容已有 NAS 卷，默认沿用原运行用户。若要用非 root 用户，可在 Compose 覆盖文件中设置 `user: "1000:1000"`，按宿主机实际 UID/GID 调整。请先确认该用户能读写 `/config`、`/transcode` 及已有文件，能读取媒体，并具备所需 GPU 设备权限。
+
 ## 备份与恢复
 
 在右上角扳手进入整页设置 **「管理 → 备份与恢复」**：

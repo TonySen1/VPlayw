@@ -1,5 +1,19 @@
+import {
+  hdrDisplaySupported,
+  playerQualities,
+  initialQuality,
+  canDirect,
+  hevcSupported,
+} from "./player/codecs";
+import {
+  decodeSubtitle,
+  subtitleText,
+  rememberSubtitle,
+  restoredSubtitle,
+} from "./player/subtitles";
 import { useState, useEffectEvent, useEffect, useRef } from "react";
 import {
+  ArrowLeft,
   X,
   Play,
   Pause,
@@ -12,24 +26,18 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import Hls from "hls.js";
+import { Timeline, type TimelineHandle } from "./Timeline";
+import type HlsPlayer from "hls.js";
 import {
   api,
-  clock,
+  heartbeatDelay,
+  shouldReportProgress,
   chapterAt,
   chapterTime,
   type Chapter,
+  displayTitle,
   code,
   cover,
-  decodeSubtitle,
-  hevcSupported,
-  hdrDisplaySupported,
-  canDirect,
-  playerQualities,
-  initialQuality,
-  rememberSubtitle,
-  restoredSubtitle,
-  subtitleText,
   type Media,
   type Prefs,
 } from "./model";
@@ -50,6 +58,13 @@ type Source = {
   url: string;
   mode: string;
 };
+function stopSession(sid: string) {
+  if (!sid) return;
+  void api("stop", { sid }, true)
+    .then(() => window.dispatchEvent(new Event("activitychange")))
+    .catch(() => {});
+}
+
 export default function Player({
   prefs,
   update,
@@ -76,7 +91,10 @@ export default function Player({
   const [count, countdown] = useState<number | null>(null),
     [hidden, hide] = useState(false);
   const [zoom, setZoom] = useState(false);
-  const [bubble, hover] = useState<{ left: number; time: number }>();
+  const timeline = useRef<TimelineHandle>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const clickTimer = useRef(0);
+  useEffect(() => () => clearTimeout(clickTimer.current), []);
   const [chapters, setChapters] = useState<Chapter[]>(m.chapters ?? []);
   const [chapterOpen, setChapterOpen] = useState(false);
   const chapterRow = useRef<HTMLDivElement>(null);
@@ -92,34 +110,6 @@ export default function Player({
     return () => controller.abort();
   }, [music, photo, m.id, m.chapters]);
   const [encoder, label] = useState("");
-  type Sheet = {
-    disabled?: boolean;
-    key: string;
-    frames: { time: number; x: number; y: number }[];
-  };
-  const [sheet, preview] = useState<Sheet>();
-  const hovering = !!bubble;
-  useEffect(() => {
-    if (!hovering || sheet) return;
-    const cancel = new AbortController();
-    let timer = 0;
-    function poll() {
-      api<Sheet>("trickplay", { id: m.id }, false, cancel.signal)
-        .then((x) => {
-          if (cancel.signal.aborted) return;
-          if (x.disabled || x.frames) preview(x);
-          else timer = window.setTimeout(poll, 1800);
-        })
-        .catch(() => {});
-    }
-    poll();
-    return () => {
-      cancel.abort();
-      clearTimeout(timer);
-    };
-  }, [hovering, sheet, m.id]);
-  const frame =
-    bubble && sheet?.frames?.filter((f) => f.time <= bubble.time).at(-1);
   const [osd, flash] = useState<{ text: string }>();
   useEffect(() => {
     if (!osd) return;
@@ -139,7 +129,19 @@ export default function Player({
     seek(pos.current + delta);
     flash({ text: (delta > 0 ? "+" : "") + delta + "s" });
   }
+  const windowStart = useRef(0);
   const generated = useRef(0);
+  const [attempt, retryWindow] = useState(0);
+  const session = useRef(Promise.resolve(""));
+  const reported = useRef(m.pos);
+  const flush = useRef<() => void>(() => {});
+  useEffect(
+    () => () => {
+      void session.current.then(stopSession);
+      session.current = Promise.resolve("");
+    },
+    [],
+  );
   const applySound = useEffectEvent(() => {
     if (video.current) {
       video.current.playbackRate = speed;
@@ -162,24 +164,43 @@ export default function Player({
     return () => clearTimeout(t);
   }, [count, next]);
   useEffect(() => {
-    let timer = 0;
+    let timer = 0,
+      frame = 0;
+    const events = [
+      "fullscreenchange",
+      "pointermove",
+      "pointerdown",
+      "keydown",
+      "focusin",
+      "focusout",
+    ];
     const wake = () => {
-      hide(false);
-      clearTimeout(timer);
-      if (!music && !photo && !paused && !settings && !chapterOpen)
-        timer = window.setTimeout(() => hide(true), 3000);
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        hide(false);
+        clearTimeout(timer);
+        if (
+          !music &&
+          !photo &&
+          !paused &&
+          !settings &&
+          !chapterOpen &&
+          !error &&
+          !box.current?.contains(document.activeElement)
+        ) {
+          timer = window.setTimeout(() => hide(true), 3000);
+        }
+      });
     };
     wake();
-    document.addEventListener("fullscreenchange", wake);
-    window.addEventListener("pointermove", wake);
-    window.addEventListener("pointerdown", wake);
+    events.forEach((name) => document.addEventListener(name, wake, true));
     return () => {
+      cancelAnimationFrame(frame);
       clearTimeout(timer);
-      document.removeEventListener("fullscreenchange", wake);
-      window.removeEventListener("pointermove", wake);
-      window.removeEventListener("pointerdown", wake);
+      events.forEach((name) => document.removeEventListener(name, wake, true));
     };
-  }, [paused, settings, music, photo, chapterOpen]);
+  }, [paused, settings, music, photo, chapterOpen, error]);
   const [audio, setAudio] = useState(0);
   const [mode, setMode] = useState("");
   const [local, setLocal] = useState<{ name: string; text: string }>();
@@ -212,15 +233,21 @@ export default function Player({
   useEffect(() => {
     shift.current(delay);
   }, [delay]);
-  const [time, tick] = useState(m.pos),
-    [offset, restart] = useState(m.pos);
+  const [offset, restart] = useState(m.pos);
   const [photoUrl, setPhoto] = useState("");
   const pos = useRef(m.pos),
     video = useRef<HTMLVideoElement>(null),
     box = useRef<HTMLDivElement>(null);
   const direct = quality === "direct";
-  const currentChapter = chapterAt(chapters, time);
-  const hoveredChapter = bubble && chapters[chapterAt(chapters, bubble.time)];
+  const [currentChapter, setChapter] = useState(() =>
+    chapterAt(chapters, m.pos),
+  );
+  useEffect(() => setChapter(chapterAt(chapters, pos.current)), [chapters]);
+  function syncTime(t: number) {
+    timeline.current?.sync(t);
+    const chapter = chapterAt(chapters, t);
+    if (chapter !== currentChapter) setChapter(chapter);
+  }
   useEffect(() => {
     if (chapterOpen)
       chapterRow.current?.children[currentChapter]?.scrollIntoView({
@@ -232,20 +259,24 @@ export default function Player({
     const row = chapterRow.current;
     if (row) row.scrollBy({ left: direction * row.clientWidth * 0.9 });
   }
-  const [retry, setRetry] = useState<{ id: number; previous: string }>();
+  const [software, setSoftware] = useState(false);
 
-  const dragging = useRef(false);
   const seek = (s: number) => {
     const t = Math.max(0, Math.min(m.duration, s));
     pos.current = t;
-    tick(t);
+    syncTime(t);
     countdown(null);
     if (
       video.current &&
-      (direct || (t >= offset && t - offset < generated.current))
+      (direct ||
+        (t >= offset + windowStart.current && t - offset < generated.current))
     )
       video.current.currentTime = direct ? t : t - offset;
-    else restart(t);
+    else {
+      flush.current();
+      if (t === offset) retryWindow((n) => n + 1);
+      else restart(t);
+    }
   };
   const toggle = () => {
     const v = video.current;
@@ -257,17 +288,29 @@ export default function Player({
       pause(true);
     }
   };
-  const full = () =>
-    document.fullscreenElement
-      ? document.exitFullscreen()
-      : box.current?.requestFullscreen();
+  async function full() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await box.current?.requestFullscreen();
+    } catch {
+      notify("无法切换全屏，请检查浏览器权限。");
+    }
+  }
   const handleKey = useEffectEvent((e: KeyboardEvent) => {
+    if (
+      music &&
+      (document.getElementById("mini-volume")?.getClientRects().length ||
+        document.querySelector("[aria-modal=true],.navShade"))
+    )
+      return;
     if (e.key === "Escape") {
       if (chapterOpen) {
         setChapterOpen(false);
         chapterButton.current?.focus();
-      } else if (settings) show(false);
-      else close();
+      } else if (settings) {
+        show(false);
+        settingsButton.current?.focus();
+      } else close();
       return;
     }
     if (
@@ -307,32 +350,46 @@ export default function Player({
   useEffect(() => {
     const v = video.current;
     let sid = "",
-      hls: Hls | undefined,
+      hls: HlsPlayer | undefined,
+      Hls: typeof HlsPlayer | undefined,
       dead = false,
       retrying = false,
       watchdog = 0,
       timer = 0;
-    const stop = () => {
-      if (sid) {
-        void api("stop", { sid }, true).catch(() => {});
-        sid = "";
-      }
+    const report = (force = true) => {
+      const at = pos.current;
+      if (
+        photo ||
+        !sid ||
+        !shouldReportProgress(reported.current, at, !!v?.paused, force)
+      )
+        return;
+      const previous = reported.current;
+      reported.current = at;
+      void api("progress", { id: m.id, pos: at }, true).catch(() => {
+        if (reported.current === at) reported.current = previous;
+      });
     };
-    const report = () => {
-      if (!photo && sid)
-        void api("progress", { id: m.id, pos: pos.current }, true).catch(
-          () => {},
-        );
-    };
+    flush.current = report;
     const leave = () => {
       report();
-      stop();
+      stopSession(sid);
+      sid = "";
+    };
+    const visibility = () => {
+      if (document.hidden) report();
     };
     generated.current = 0;
+    windowStart.current = 0;
     window.addEventListener("pagehide", leave);
+    document.addEventListener("visibilitychange", visibility);
     fail("");
-    const software = retry?.id === m.id;
-    const start = async () => {
+    const start = async (previous: string) => {
+      if (dead) return;
+      if (!direct && !music && !photo) {
+        Hls = (await import("hls.js")).default;
+        if (dead) return;
+      }
       const hdrDisplay = hdrDisplaySupported();
       const hevc =
         !software &&
@@ -340,7 +397,7 @@ export default function Player({
         quality === "original" &&
         burnSub === undefined &&
         m.codec === "hevc" &&
-        Hls.isSupported() &&
+        !!Hls?.isSupported() &&
         (await hevcSupported(m));
       if (dead) return;
       return api<Source>("start", {
@@ -352,38 +409,64 @@ export default function Player({
         hevc,
         hdrDisplay,
         software,
-        previous: software ? retry.previous : undefined,
+        previous: previous || undefined,
       });
     };
-    start()
+    // An in-flight switch owns its SID until the next start can replace it.
+    const previous = session.current;
+    const pending = previous.then(start);
+    session.current = pending.then(
+      (src) => src?.sid ?? previous,
+      () => {
+        void previous.then(stopSession);
+        return "";
+      },
+    );
+    void pending
       .then((src) => {
-        if (!src) return;
+        if (!src || dead) return;
         sid = src.sid;
-        if (dead) {
-          stop();
-          return;
-        }
         setMode(src.mode);
         label(src.encoder || "");
-        timer = window.setInterval(() => {
-          if (!sid) return;
-          api<Source>("beat", { sid, pos: pos.current })
-            .then((x) => {
-              if (!dead) {
-                setMode(x.mode);
-                label((x.encoder || "") + (x.fallback ? "（已回退）" : ""));
-              }
-            })
-            .catch((e) => {
-              if (!dead) {
-                v?.pause();
-                stop();
-                fail(e.message);
-                close();
-              }
-            });
-          report();
-        }, 5000);
+        let failures = 0;
+        const beat = async () => {
+          if (!sid || dead) return;
+          report(false);
+          const request = new AbortController();
+          const timeout = window.setTimeout(() => request.abort(), 5000);
+          let status: number | undefined;
+          try {
+            const x = await api<Source>(
+              "beat",
+              { sid, pos: pos.current },
+              false,
+              request.signal,
+            );
+            if (dead || !sid) return;
+            failures = 0;
+            setMode(x.mode);
+            label((x.encoder || "") + (x.fallback ? "（已回退）" : ""));
+          } catch (error) {
+            if (dead || !sid) return;
+            const e = error as Error & { status?: number };
+            status = e.status;
+            failures++;
+            if (heartbeatDelay(status, failures) === null) {
+              v?.pause();
+              report();
+              fail(e.message);
+              close();
+              return;
+            }
+          } finally {
+            clearTimeout(timeout);
+          }
+          timer = window.setTimeout(
+            beat,
+            heartbeatDelay(status, failures) ?? 5000,
+          );
+        };
+        timer = window.setTimeout(beat, 5000);
         if (photo) {
           setPhoto(src.url);
           return;
@@ -401,7 +484,7 @@ export default function Player({
             retrying = true;
             notify("播放失败，已切换至 H.264 软件转码");
             restart(pos.current);
-            setRetry({ id: m.id, previous: src.sid });
+            setSoftware(true);
           } else fail(message);
         };
         if (!direct) {
@@ -426,7 +509,7 @@ export default function Player({
             setQuality("original");
           } else recover("无法解码，请在设置中切换画质");
         };
-        if (!direct && Hls.isSupported()) {
+        if (Hls?.isSupported()) {
           hls = new Hls({
             startPosition: 0,
             initialLiveManifestSize: 1,
@@ -435,8 +518,9 @@ export default function Player({
             liveSyncDurationCount: 99999,
             maxBufferLength: 25,
           });
-          hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
-            generated.current = data.details.totalduration;
+          hls.on(Hls.Events.LEVEL_UPDATED, (_, data) => {
+            windowStart.current = data.details.fragments[0]?.start ?? 0;
+            generated.current = data.details.edge;
           });
 
           hls.on(Hls.Events.ERROR, (_, data) => {
@@ -452,9 +536,10 @@ export default function Player({
     return () => {
       dead = true;
       clearTimeout(watchdog);
-      clearInterval(timer);
+      clearTimeout(timer);
       window.removeEventListener("pagehide", leave);
-      leave();
+      document.removeEventListener("visibilitychange", visibility);
+      report();
       if (v) {
         v.onloadedmetadata = null;
         v.onloadeddata = null;
@@ -464,7 +549,7 @@ export default function Player({
         v.load();
       }
     };
-  }, [m.id, quality, audio, offset, burnSub, retry]);
+  }, [m.id, quality, audio, offset, burnSub, software, attempt]);
   useEffect(() => {
     const v = video.current;
     if (!v || sub < 0 || burnSub !== undefined) return;
@@ -516,6 +601,23 @@ export default function Player({
     temporary,
     activeLabel,
   ]);
+  const muteButton = (
+    <button aria-label={muted ? "取消静音" : "静音"} onClick={toggleMute}>
+      {muted ? <VolumeX /> : <Volume2 />}
+    </button>
+  );
+  const volumeInput = (
+    <input
+      className="volume"
+      aria-label="音量"
+      type="range"
+      min={0}
+      max={1}
+      step={0.01}
+      value={muted ? 0 : volume}
+      onChange={(e) => adjust(+e.target.value)}
+    />
+  );
   return (
     <div
       className={(music ? "mini" : "cinema") + (hidden ? " quiet" : "")}
@@ -569,12 +671,28 @@ export default function Player({
             ref={video}
             playsInline
             muted={muted}
-            onClick={toggle}
-            onDoubleClick={full}
+            onClick={(e) => {
+              clearTimeout(clickTimer.current);
+              if (e.detail < 2)
+                clickTimer.current = window.setTimeout(toggle, 280);
+            }}
+            onDoubleClick={() => {
+              clearTimeout(clickTimer.current);
+              void full();
+            }}
             onPlay={() => pause(false)}
-            onPause={() => pause(true)}
+            onPause={() => {
+              pause(true);
+              flush.current();
+            }}
+            onSeeked={(event) => {
+              pos.current =
+                event.currentTarget.currentTime + (direct ? 0 : offset);
+              flush.current();
+            }}
             onEnded={() => {
               pos.current = m.duration;
+              flush.current();
               if (next && m.kind === "tv") {
                 if (prefs.autoplay) countdown(5);
                 else close();
@@ -583,7 +701,7 @@ export default function Player({
             onTimeUpdate={(e) => {
               if (!e.currentTarget.readyState) return;
               pos.current = e.currentTarget.currentTime + (direct ? 0 : offset);
-              if (!dragging.current) tick(pos.current);
+              syncTime(pos.current);
             }}
           />
           <div className="controls">
@@ -615,7 +733,7 @@ export default function Player({
                     >
                       <span className="chapterStill">
                         <img
-                          src={`/chapter/${m.id}/${i}`}
+                          src={`/chapter/${m.id}/${i}?v=${m.art}`}
                           alt=""
                           loading="lazy"
                           decoding="async"
@@ -657,94 +775,33 @@ export default function Player({
                 <SkipForward />
               </button>
             )}
-            <span>{clock(time)}</span>
-            <div className="timeline">
-              {chapters.map(
-                ({ start }) =>
-                  start > 0 &&
-                  start < m.duration && (
-                    <i
-                      key={start}
-                      className="chapterTick"
-                      aria-hidden="true"
-                      style={{ left: (100 * start) / m.duration + "%" }}
-                    />
-                  ),
-              )}
-              {bubble && (
-                <output
-                  style={{
-                    textAlign: "center",
-                    left:
-                      frame || hoveredChapter
-                        ? "clamp(85px," + bubble.left + "px,100% - 85px)"
-                        : bubble.left,
-                  }}
-                >
-                  {frame && sheet && (
-                    <span
-                      className="previewFrame"
-                      style={{
-                        display: "block",
-                        width: 160,
-                        height: 90,
-                        backgroundImage:
-                          "url(/preview/" + m.id + "/" + sheet.key + ")",
-                        backgroundPosition:
-                          "-" + frame.x + "px -" + frame.y + "px",
-                      }}
-                    />
-                  )}
-                  {hoveredChapter && (
-                    <span className="chapterHint">{hoveredChapter.title}</span>
-                  )}
-                  {clock(bubble.time)}
-                </output>
-              )}
-              <input
-                aria-label="进度"
-                onPointerLeave={() => hover(undefined)}
-                onPointerMove={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const x = Math.max(
-                    0,
-                    Math.min(rect.width, e.clientX - rect.left),
-                  );
-                  hover({ left: x, time: (x / rect.width) * m.duration });
-                }}
-                type="range"
-                value={time}
-                min={0}
-                max={m.duration || 1}
-                onChange={(e) => tick(+e.target.value)}
-                onPointerDown={(e) => {
-                  dragging.current = true;
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                }}
-                onPointerCancel={() => {
-                  dragging.current = false;
-                }}
-                onPointerUp={(e) => {
-                  dragging.current = false;
-                  seek(+e.currentTarget.value);
-                }}
-                onKeyUp={(e) => seek(+e.currentTarget.value)}
-              />
-            </div>
-            <span>{clock(m.duration)}</span>
-            <button aria-label="静音" onClick={toggleMute}>
-              {muted ? <VolumeX /> : <Volume2 />}
-            </button>
-            <input
-              className="volume"
-              aria-label="音量"
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={muted ? 0 : volume}
-              onChange={(e) => adjust(+e.target.value)}
+            <Timeline
+              ref={timeline}
+              m={m}
+              chapters={chapters}
+              seek={seek}
+              music={music}
             />
+            {music ? (
+              <>
+                <button
+                  className="miniVolume"
+                  aria-label="调节音量"
+                  popoverTarget="mini-volume"
+                >
+                  {muted ? <VolumeX /> : <Volume2 />}
+                </button>
+                <div id="mini-volume" popover="auto">
+                  {muteButton}
+                  {volumeInput}
+                </div>
+              </>
+            ) : (
+              <>
+                {muteButton}
+                {volumeInput}
+              </>
+            )}
             {!music && (
               <>
                 {chapters.length > 0 && (
@@ -763,6 +820,9 @@ export default function Player({
                   </button>
                 )}
                 <button
+                  ref={settingsButton}
+                  aria-expanded={settings}
+                  title="播放设置"
                   aria-label="播放设置"
                   onClick={() => {
                     setChapterOpen(false);
@@ -771,7 +831,7 @@ export default function Player({
                 >
                   <Settings2 />
                 </button>
-                <button aria-label="全屏" onClick={full}>
+                <button title="全屏" aria-label="全屏" onClick={full}>
                   <Maximize />
                 </button>
               </>
@@ -780,12 +840,20 @@ export default function Player({
         </>
       )}
       <div className="playing">
+        {!music && (
+          <button onClick={close}>
+            <ArrowLeft />
+            返回
+          </button>
+        )}
         <strong>
-          {m.title} {code(m)}
+          {[m.show, code(m), displayTitle(m)].filter(Boolean).join(" · ")}
         </strong>
-        <button aria-label="停止播放" onClick={close}>
-          <X />
-        </button>
+        {music && (
+          <button aria-label="停止播放" onClick={close}>
+            <X />
+          </button>
+        )}
       </div>
       {settings && (
         <section className="pop">
@@ -795,8 +863,7 @@ export default function Player({
                 ? "直接播放"
                 : mode === "Direct Stream"
                   ? "无损直传"
-                  : "实时转码"}{" "}
-              {mode}
+                  : "实时转码"}
               {encoder && " · " + encoder}
             </strong>
           )}
@@ -824,6 +891,7 @@ export default function Player({
                 restart(pos.current);
 
                 const nextQuality = e.target.value;
+                setSoftware(false);
                 setQuality(nextQuality);
                 update({ ...prefs, quality: nextQuality });
                 if (nextQuality === "direct") {
@@ -892,9 +960,6 @@ export default function Player({
               )}
             </select>
           </label>
-          <small className="activeSub">
-            当前字幕 · {activeLabel || "关闭"}
-          </small>
           <label className="localSub">
             加载本地字幕 (.srt / .vtt / .smi / .sami)
             <input
@@ -940,9 +1005,19 @@ export default function Player({
         </section>
       )}
       {error && (
-        <p role="alert" onClick={() => fail("")}>
+        <div className="playerError" role="alert">
           {error}
-        </p>
+          <button
+            onClick={() => {
+              fail("");
+              restart(pos.current);
+              retryWindow((n) => n + 1);
+            }}
+          >
+            重试
+          </button>
+          <button onClick={() => fail("")}>关闭</button>
+        </div>
       )}
     </div>
   );

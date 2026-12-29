@@ -68,7 +68,8 @@ impl Settings {
         }
         Ok(())
     }
-    pub fn update(c: &mut Connection, patch: &V) -> Result<()> {
+    /// Returns whether the filesystem watcher needs to be reconfigured.
+    pub fn update(c: &mut Connection, patch: &V) -> Result<bool> {
         let tx = c.transaction()?;
         let old = Self::read(&tx)?;
         let mut next = json!(old);
@@ -99,7 +100,7 @@ impl Settings {
             [value.interval],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(old.watch != value.watch)
     }
 }
 #[test]
@@ -107,10 +108,11 @@ fn settings_round_trip() -> Result<()> {
     let mut c = Connection::open_in_memory()?;
     init(&c)?;
     assert_eq!(Settings::read(&c)?.language, "zh-CN");
-    Settings::update(
+    assert!(Settings::update(
         &mut c,
         &json!({"watch":false,"defaultAge":8,"preset":"fast","quality":"1440p"}),
-    )?;
+    )?);
+    assert!(!Settings::update(&mut c, &json!({"watch":false}))?);
     assert!(Settings::update(&mut c, &json!({"days":0})).is_err());
     let s = Settings::read(&c)?;
     assert_eq!(s.default_age, 8);
@@ -118,4 +120,53 @@ fn settings_round_trip() -> Result<()> {
     assert!(!s.watch);
     assert_eq!(s.days, 7);
     Ok(())
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlexSettings {
+    pub enabled: bool,
+    pub include_video: bool,
+    pub token: String,
+}
+
+impl PlexSettings {
+    pub fn read(c: &Connection) -> Result<Self> {
+        let raw = setting(c, "plex")?;
+        if raw.is_empty() {
+            Ok(Self::default())
+        } else {
+            Ok(serde_json::from_str(&raw)?)
+        }
+    }
+}
+
+pub fn plex_settings(c: &mut Connection, patch: &V) -> Result<V> {
+    if patch["rotate"] != true
+        && !patch["enabled"].is_boolean()
+        && !patch["includeVideo"].is_boolean()
+    {
+        return Ok(json!(PlexSettings::read(c)?));
+    }
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut config = PlexSettings::read(&tx)?;
+    if let Some(enabled) = patch["enabled"].as_bool() {
+        config.enabled = enabled;
+    }
+    if let Some(include) = patch["includeVideo"].as_bool() {
+        config.include_video = include;
+    }
+    if patch["rotate"] == true {
+        config.token = format!("{}{}", uid(), uid());
+    }
+    if config.enabled && config.token.is_empty() {
+        return Err(bad("请先生成只读 Token"));
+    }
+    let value = json!(config);
+    tx.execute(
+        "REPLACE INTO settings(k,v) VALUES('plex',?)",
+        [value.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(value)
 }

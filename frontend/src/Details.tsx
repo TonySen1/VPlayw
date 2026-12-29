@@ -1,6 +1,13 @@
 import { useRef, useState, useLayoutEffect, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { cover, code, kinds, type Media } from "./model";
+import {
+  cover,
+  genreTags,
+  displayTitle,
+  code,
+  kinds,
+  type Media,
+} from "./model";
 
 export function Rail({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -22,11 +29,21 @@ export function Rail({ children }: { children: ReactNode }) {
   }, [children]);
   function move(direction: number) {
     const el = ref.current!;
-    el.scrollBy({ left: direction * el.clientWidth * 0.9, behavior: "smooth" });
+    el.scrollBy({
+      left: direction * el.clientWidth * 0.9,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+    });
   }
   return (
     <div className="shelf">
-      <div className="rail" ref={ref}>
+      <div
+        className={
+          "rail" + (edges[0] ? " fadeStart" : "") + (edges[1] ? " fadeEnd" : "")
+        }
+        ref={ref}
+      >
         {children}
       </div>
       {edges[0] && (
@@ -35,7 +52,7 @@ export function Rail({ children }: { children: ReactNode }) {
         </button>
       )}
       {edges[1] && (
-        <button aria-label="下一页" onClick={() => move(1)}>
+        <button className="forward" aria-label="下一页" onClick={() => move(1)}>
           <ChevronRight />
         </button>
       )}
@@ -103,31 +120,27 @@ export function Details({
             ")",
         }}
       >
-        <img className="keyArt" src={cover(m)} alt="" />
+        <img decoding="async" className="keyArt" src={cover(m)} alt="" />
         <div className="facts">
           <small>
             {[
               kinds[m.kind],
               m.year,
-              m.age + "+",
+              m.age != null ? m.age + "+" : "",
               m.height ? m.height + "p" : "",
             ]
               .filter(Boolean)
               .join(" · ")}
-            {m.genre
-              ?.split(/[,，、/]+/)
-              .map((x) => x.trim())
-              .filter(Boolean)
-              .map((x, i) => (
-                <button key={i} className="credit" onClick={() => related(x)}>
-                  {x}
-                </button>
-              ))}{" "}
+            {genreTags(m.genre).map((x, i) => (
+              <button key={i} className="credit" onClick={() => related(x)}>
+                {x}
+              </button>
+            ))}{" "}
           </small>
-          <h1>{m.show || m.title}</h1>
+          <h1>{m.show || displayTitle(m)}</h1>
           {m.kind === "tv" && (
             <strong>
-              {code(m)} · 第 {m.episode} 集
+              {code(m)} · {displayTitle(m)}
             </strong>
           )}
           {actions}
@@ -156,18 +169,21 @@ export function Details({
               )}
             </span>
           )}
-          <div className="technical">
-            {specs.filter(Boolean).map((x) => (
-              <span key={x}>{x}</span>
-            ))}
-          </div>
-          {admin && m.path && (
-            <small className="sourcePath" title={m.path}>
-              {m.path}
-            </small>
-          )}
         </div>
       </div>
+      <details className="mediaInfo">
+        <summary>文件与媒体信息</summary>{" "}
+        <div className="technical">
+          {specs.filter(Boolean).map((x) => (
+            <span key={x}>{x}</span>
+          ))}
+        </div>
+        {admin && m.path && (
+          <small className="sourcePath" title={m.path}>
+            {m.path}
+          </small>
+        )}
+      </details>
       {children}{" "}
       {cast.length > 0 && (
         <section>

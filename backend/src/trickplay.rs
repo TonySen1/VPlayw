@@ -1,8 +1,7 @@
 use super::*;
 use std::{
-    collections::{HashSet, hash_map::DefaultHasher},
+    collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    process::Stdio,
     sync::{LazyLock, mpsc},
 };
 use tower::ServiceExt;
@@ -12,15 +11,25 @@ struct Job {
     key: String,
     duration: f64,
 }
-static ACTIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+enum StateEntry {
+    Pending,
+    Failed(Instant),
+}
+// Ready entries live on disk as an atomically published manifest and JPEG.
+static ACTIVE: LazyLock<Mutex<HashMap<String, StateEntry>>> = LazyLock::new(Default::default);
 static WORK: LazyLock<mpsc::SyncSender<Job>> = LazyLock::new(|| {
     let (tx, rx) = mpsc::sync_channel::<Job>(8);
     std::thread::spawn(move || {
         for j in rx {
             if let Err(e) = generate(&j) {
                 eprintln!("preview: {}", e.1);
+                ACTIVE
+                    .lock()
+                    .unwrap()
+                    .insert(j.key, StateEntry::Failed(Instant::now()));
+            } else {
+                ACTIVE.lock().unwrap().remove(&j.key);
             }
-            ACTIVE.lock().unwrap().remove(&j.key);
         }
     });
     tx
@@ -76,6 +85,8 @@ fn generate(j: &Job) -> Result<()> {
             json!({"key":j.key,"frames":frames}).to_string(),
         )?;
         fs::rename(format!("{base}.tmp"), format!("{base}.json"))?;
+    } else {
+        return Err(bad("未生成有效预览帧"));
     }
     Ok(())
 }
@@ -84,39 +95,57 @@ pub fn request(c: &Connection, u: &api::User, id: i64) -> Result<V> {
         return Ok(json!({"disabled":true}));
     }
     let k = key(c, id)?;
-    let (file, m) = api::media(c, u, id)?;
+    api::record(c, u, id)?;
     if let Ok(raw) = fs::read(format!("{ROOT}/{k}.json"))
         && Path::new(&format!("{ROOT}/{k}.jpg")).exists()
     {
-        return Ok(serde_json::from_slice(&raw)?);
+        let mut result: V = serde_json::from_slice(&raw)?;
+        result["status"] = json!("ready");
+        return Ok(result);
     }
     let mut active = ACTIVE.lock().unwrap();
-    if active.insert(k.clone())
-        && WORK
+    active.retain(|_,state|!matches!(state,StateEntry::Failed(at) if at.elapsed()>=Duration::from_secs(600)));
+    match active.get(&k) {
+        Some(StateEntry::Failed(_)) => return Ok(json!({"failed":true,"status":"failed"})),
+        Some(StateEntry::Pending) => return Ok(json!({"pending":true,"status":"pending"})),
+        None => {}
+    }
+    drop(active);
+    let (file, m) = api::media(c, u, id)?;
+    let mut active = ACTIVE.lock().unwrap();
+    if !active.contains_key(&k) {
+        active.insert(k.clone(), StateEntry::Pending);
+        if WORK
             .try_send(Job {
                 file,
                 key: k.clone(),
                 duration: m["duration"].as_f64().unwrap_or_default(),
             })
             .is_err()
-    {
-        active.remove(&k);
+        {
+            active.remove(&k);
+        }
     }
-    Ok(json!({"pending":true}))
+    Ok(json!({"pending":true,"status":"pending"}))
 }
 pub async fn image(
     State(app): State<App>,
     Param((id, k)): Param<(i64, String)>,
     req: Request,
 ) -> Result<Response> {
-    {
+    let headers = req.headers().clone();
+    let check = k.clone();
+    tokio::task::spawn_blocking(move || {
+        let k = check;
         let c = db()?;
-        let u = api::auth(&app, req.headers(), &c)?;
+        let u = api::auth(&app, &headers, &c)?;
         if !Settings::read(&c)?.trickplay || key(&c, id)? != k {
             return Err(denied());
         }
-        api::media(&c, &u, id)?;
-    }
+        api::record(&c, &u, id)?;
+        Ok(())
+    })
+    .await??;
     Ok(ServeFile::new(format!("{ROOT}/{k}.jpg"))
         .oneshot(req)
         .await
@@ -148,7 +177,7 @@ pub fn clean(c: &Connection) -> Result<()> {
             p.extension().and_then(|e| e.to_str()),
             Some("jpg" | "json" | "log" | "tmp")
         ) && let Some(id) = k.split('-').next().and_then(|s| s.parse().ok())
-            && !ACTIVE.lock().unwrap().contains(k)
+            && !ACTIVE.lock().unwrap().contains_key(k)
             && f.metadata()?
                 .modified()?
                 .elapsed()
@@ -164,13 +193,13 @@ pub fn clean(c: &Connection) -> Result<()> {
 }
 pub fn probe(out: &mut V) {
     out["gpu"] = json!(
-        Command::new("nvidia-smi")
-            .args(["--query-gpu=name", "--format=csv,noheader"])
-            .output()
-            .ok()
-            .filter(|r| r.status.success())
-            .map(|r| String::from_utf8_lossy(&r.stdout).trim().to_owned())
-            .unwrap_or_else(|| "未检测到 NVIDIA GPU".into())
+        scan::run(
+            Command::new("nvidia-smi").args(["--query-gpu=name", "--format=csv,noheader"]),
+            5
+        )
+        .ok()
+        .map(|r| String::from_utf8_lossy(&r).trim().to_owned())
+        .unwrap_or_else(|| "未检测到 NVIDIA GPU".into())
     );
     let mut encoders = vec!["CPU"];
     for name in ["h264_nvenc", "h264_qsv", "h264_vaapi"] {
@@ -182,11 +211,11 @@ pub fn probe(out: &mut V) {
         if name.ends_with("vaapi") {
             cmd.args(["-vf", "format=nv12,hwupload"]);
         }
-        if cmd
-            .args(["-frames:v", "1", "-c:v", name, "-f", "null", "-"])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        if scan::run(
+            cmd.args(["-frames:v", "1", "-c:v", name, "-f", "null", "-"]),
+            5,
+        )
+        .is_ok()
         {
             encoders.push(name);
         }

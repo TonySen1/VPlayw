@@ -1,0 +1,409 @@
+.cinema {
+  inset: 0;
+  background: black;
+  z-index: var(--z-cinema-player);
+}
+.cinema video,
+.light {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.controls,
+.playing,
+.photoNav {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding: 18px 3%;
+}
+.playing {
+  top: 0;
+  justify-content: flex-start;
+  background: linear-gradient(#000b, transparent);
+}
+.controls {
+  bottom: 0;
+  background: linear-gradient(transparent, #000d);
+  font-variant-numeric: tabular-nums;
+}
+.controls input[type="range"] {
+  flex: 1;
+  padding: 0;
+}
+.photoNav {
+  top: 48%;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.photoNav button {
+  background: #111a;
+  pointer-events: auto;
+}
+.pop {
+  position: absolute;
+  right: 4%;
+  bottom: 90px;
+  width: min(300px, 92vw);
+  border-radius: var(--r12);
+  padding: 22px;
+}
+.mini video {
+  display: none;
+}
+.mini .controls,
+.mini .playing {
+  position: static;
+  padding: 0;
+  background: none;
+}
+.controls input.volume {
+  flex: 0 1 84px;
+}
+.quiet {
+  cursor: none;
+}
+.notice {
+  position: absolute;
+  bottom: 105px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: var(--s12);
+  background: #1c1e25eb;
+  color: var(--text);
+  border-radius: var(--r12);
+  z-index: 2;
+}
+.cinema video::cue {
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.65);
+  border-radius: var(--r4);
+  text-shadow:
+    0 1px 3px black,
+    0 0 1px black;
+}
+.cinema .pop {
+  max-height: min(72dvh, calc(100dvh - 140px));
+  overflow: auto;
+  z-index: var(--z-popover);
+}
+.cinema .pop select {
+  max-width: 100%;
+  min-width: 0;
+}
+.subtitleSync output {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.subtitleSync > div {
+  margin-top: var(--s8);
+  gap: 6px;
+}
+.cue小::cue {
+  font-size: 3vh;
+}
+.cue中::cue {
+  font-size: 4vh;
+}
+.cue大::cue {
+  font-size: 5vh;
+}
+.cinema .controls,
+.cinema .playing {
+  transition:
+    opacity 0.32s,
+    visibility 0.32s;
+}
+.cinema.quiet .controls,
+.cinema.quiet .playing {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+.cinema:not(.quiet) :is(.controls, .playing) {
+  transition: none;
+}
+.cinema .controls:has(.chapterBar) {
+  z-index: 2;
+  background: #191b20f5;
+}
+.chapterBar {
+  position: absolute;
+  inset: auto 0 100%;
+  background: #191b20f5;
+  padding: 0 3% 14px;
+  box-shadow: 0 -10px 32px #0003;
+  font-size: 14px;
+}
+.chapterHead {
+  display: flex;
+  align-items: center;
+  padding: var(--s4) 0;
+}
+.chapterHead strong {
+  margin-right: auto;
+}
+.chapterHead button {
+  width: 42px;
+  padding: 0;
+}
+.chapterRow {
+  display: flex;
+  gap: clamp(var(--s12), 1.2vw, var(--s24));
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  padding: var(--s4);
+}
+.cinema .controls .chapterCard {
+  flex: 0 0 clamp(132px, 12vw, 220px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  text-align: left;
+  font-size: 13px;
+  scroll-snap-align: start;
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  min-width: 0;
+}
+.chapterStill {
+  display: block;
+  aspect-ratio: 16 / 9;
+  background: #0c0d10;
+  margin-bottom: 6px;
+  outline: 2px solid transparent;
+}
+.chapterStill img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.chapterStill img[hidden] {
+  display: none;
+}
+.chapterCard:hover .chapterStill {
+  outline-color: #fff9;
+}
+.chapterCard[aria-current] .chapterStill {
+  outline-color: var(--accent);
+}
+.chapterCard small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.chapterCard span,
+.chapterHint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chapterHint {
+  display: block;
+  max-width: 160px;
+  font-size: 13px;
+}
+.chapterTick {
+  position: absolute;
+  pointer-events: none;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 8px;
+  background: #16171add;
+  box-shadow: 1px 0 #fffa;
+  z-index: 1;
+}
+.timeline {
+  position: relative;
+  flex: 1;
+  min-width: 60px;
+  display: flex;
+}
+.timeline input {
+  width: 100%;
+  min-width: 0;
+}
+.timeline output,
+.osd,
+.zoomToggle {
+  position: absolute;
+  transform: translateX(-50%);
+  padding: 6px 11px;
+  color: var(--text);
+  background: #101115ed;
+  border-radius: var(--r8);
+  z-index: 3;
+}
+.timeline output {
+  bottom: calc(100% + 9px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.osd {
+  left: 50%;
+  top: 22%;
+  pointer-events: none;
+  font-size: 18px;
+  animation: fadeOsd 1.1s forwards;
+}
+@keyframes fadeOsd {
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.skip {
+  font-size: 14px;
+  padding: 5px;
+}
+.photoView {
+  height: 100%;
+  overflow: auto;
+  display: flex;
+}
+.photoView img {
+  cursor: zoom-in;
+  margin: auto;
+}
+.photoView.original img {
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+  flex: none;
+}
+.zoomToggle {
+  left: 50%;
+  bottom: 6%;
+  border: 1px solid #ffffff33;
+}
+.mode {
+  display: inline-block;
+  font-size: 12px;
+  white-space: nowrap;
+  font-weight: 600;
+  color: #ffb547;
+  background: #ffb54718;
+  border-radius: var(--r4);
+  padding: 5px 9px;
+}
+.mode[data-mode="Direct Play"] {
+  color: #70daa2;
+  background: #70daa21a;
+}
+.mode[data-mode="Direct Stream"] {
+  color: #78baff;
+  background: #78baff1a;
+}
+.cinema .localSub {
+  position: relative;
+  border: 1px solid #ffffff24;
+  background: #ffffff0d;
+  cursor: pointer;
+  padding: var(--s8);
+  border-radius: var(--r4);
+  text-align: center;
+  font-size: 13px;
+}
+.localSub:focus-within {
+  outline: 2px solid var(--accent);
+}
+.localSub input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.playing strong {
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.playing button,
+.playerError button {
+  flex: none;
+}
+.playerError {
+  width: max-content;
+  bottom: 100px;
+  display: flex;
+  align-items: center;
+  border-radius: var(--r8);
+  gap: var(--s4);
+  overflow-wrap: anywhere;
+}
+.playerError button {
+  background: #0004;
+}
+.mini {
+  inset: auto 0 0;
+  z-index: var(--z-mini-player);
+  display: flex;
+  align-items: center;
+  gap: var(--s16);
+  padding: var(--s12) 3%;
+  box-shadow: 0 -6px 28px #0006;
+}
+.mini > img {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--r8);
+  object-fit: cover;
+}
+.mini .controls {
+  flex: 1;
+  min-width: 0;
+}
+.mini .playing {
+  max-width: 28vw;
+}
+.mini .playing strong {
+  flex: 1;
+}
+#mini-volume {
+  inset: auto 12px 86px auto;
+  margin: 0;
+  padding: var(--s12);
+  border-radius: var(--r12);
+  background: var(--float);
+  border: 1px solid var(--line);
+}
+#mini-volume input {
+  display: block;
+  width: 160px;
+}
+#mini-volume:popover-open {
+  display: flex;
+  align-items: center;
+}
+.timeReadout {
+  white-space: nowrap;
+}
+.mini .miniVolume {
+  padding: 6px;
+}
+.cinema .controls {
+  flex-wrap: nowrap;
+}
+.controls > button {
+  flex: none;
+}
+.cinema .playing {
+  padding-top: max(var(--s12), env(safe-area-inset-top));
+}
+.timeline .progressTrack {
+  margin: 0;
+  min-height: 24px;
+  touch-action: none;
+}

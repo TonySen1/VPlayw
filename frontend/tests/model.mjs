@@ -1,14 +1,26 @@
+import {
+  hevcCodec,
+  hdrDisplaySupported,
+  playerQualities,
+  initialQuality,
+  canDirect,
+  hevcSupported,
+} from "../src/player/codecs.ts";
+import {
+  decodeSubtitle,
+  subtitleText,
+  preferredSubtitle,
+  rememberSubtitle,
+  restoredSubtitle,
+} from "../src/player/subtitles.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  subtitleText,
-  decodeSubtitle,
-  hevcSupported,
-  hdrDisplaySupported,
+  displayTitle,
+  genreTags,
+  heartbeatDelay,
+  shouldReportProgress,
   streamQualities,
-  canDirect,
-  playerQualities,
-  hevcCodec,
   deviceName,
   remaining,
   clock,
@@ -18,10 +30,6 @@ import {
   randomFrameTime,
   home,
   resumeEpisode,
-  preferredSubtitle,
-  initialQuality,
-  rememberSubtitle,
-  restoredSubtitle,
 } from "../src/model.ts";
 test("chapter boundaries, gaps and compact timestamps", () => {
   const chapters = [
@@ -414,4 +422,39 @@ test("player volume, mute and settings share vp.web across sessions", (t) => {
   storage.set("vp.web", '{"volume":-3,"muted":"false"}');
   assert.equal(preferences().volume, 0);
   assert.equal(preferences().muted, false);
+});
+
+test("genre tags are trimmed and matched as complete tokens", () => {
+  const tags = genreTags(" 冒险 / 科幻, 动作、纪录片; ; ");
+  assert.deepEqual(tags, ["冒险", "科幻", "动作", "纪录片"]);
+  assert.ok(!tags.includes("纪录"));
+  assert.deepEqual(genreTags(), []);
+});
+test("heartbeat retries only temporary failures, with bounded backoff", () => {
+  for (const status of [401, 403, 404, 410])
+    assert.equal(heartbeatDelay(status, 1), null);
+  assert.equal(heartbeatDelay(undefined, 0), 5000);
+  assert.equal(heartbeatDelay(undefined, 1), 1000);
+  assert.equal(heartbeatDelay(503, 4), 8000);
+  assert.equal(heartbeatDelay(503, 5), null);
+});
+test("paused playback only flushes a changed position on explicit events", () => {
+  assert.equal(shouldReportProgress(0, 4, true, false), false);
+  assert.equal(shouldReportProgress(4, 4, true, true), false);
+  assert.equal(shouldReportProgress(4, 5, true, true), true);
+  assert.equal(shouldReportProgress(4, 6, false, false), false);
+  assert.equal(shouldReportProgress(4, 7, false, false), true);
+  assert.equal(shouldReportProgress(7, 3, false, false), true);
+});
+
+test("display titles preserve the stored title and meaningful brackets", () => {
+  const item = { title: "旅途 [abcdefghijk] #旅行 #日记", kind: "movie" };
+  assert.equal(displayTitle(item), "旅途");
+  assert.equal(item.title, "旅途 [abcdefghijk] #旅行 #日记");
+  assert.equal(
+    displayTitle({ ...item, title: "旅途 [导演版]" }),
+    "旅途 [导演版]",
+  );
+  assert.equal(displayTitle({ ...item, title: "04" }), "04");
+  assert.equal(displayTitle({ title: "04", kind: "tv" }), "第 4 集");
 });

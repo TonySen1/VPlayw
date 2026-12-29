@@ -1,10 +1,12 @@
 use super::*;
-use axum::body::Bytes;
+use futures_util::StreamExt;
 use rusqlite::{TransactionBehavior, backup::Backup};
+use std::io::Read;
+use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 const DIR: &str = "/config/backups";
 const TABLES: [&str; 6] = ["settings", "users", "libs", "media", "progress", "lists"];
-pub static ACCESS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+pub static ACCESS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 static LOCK: Mutex<()> = Mutex::new(());
 fn path(name: &str) -> Result<PathBuf> {
     if !regex::Regex::new(r"^(full|before|config)-[0-9]{10}-[a-f0-9]{32}\.(db|json)$")
@@ -107,11 +109,17 @@ pub async fn download(
     Param(name): Param<String>,
     req: Request,
 ) -> Result<Response> {
-    api::auth(&app, req.headers(), &db()?)?.require_admin()?;
-    let p = path(&name)?;
-    if !p.symlink_metadata()?.is_file() {
-        return Err(denied());
-    }
+    let headers = req.headers().clone();
+    let file = name.clone();
+    let p = tokio::task::spawn_blocking(move || {
+        api::auth(&app, &headers, &db()?)?.require_admin()?;
+        let p = path(&file)?;
+        if !p.symlink_metadata()?.is_file() {
+            return Err(denied());
+        }
+        Ok(p)
+    })
+    .await??;
     let mut res = ServeFile::new(p)
         .oneshot(req)
         .await
@@ -220,10 +228,43 @@ fn validate(c: &Connection, schema: &str) -> Result<()> {
     }
     Ok(())
 }
-fn restore(app: &Server, h: HeaderMap, mode: String, body: Bytes) -> Result<V> {
-    let _guard = ACCESS
-        .try_write()
-        .map_err(|_| bad("资料库正忙，请等待扫描或写入完成后重试"))?;
+struct Staging(PathBuf);
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            eprintln!("清理恢复暂存目录失败: {e}");
+        }
+    }
+}
+fn stage_images(c: &Connection, dir: &Path, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut files = vec![];
+    if c.prepare("SELECT 1 FROM incoming.sqlite_master WHERE name='images' AND type='table'")?
+        .exists([])?
+    {
+        let mut q = c.prepare("SELECT name,body FROM incoming.images")?;
+        let mut rows = q.query([])?;
+        while let Some(row) = rows.next()? {
+            let name = row.get::<_, String>(0)?;
+            let dest = root.join(art_path(&name)?.file_name().ok_or_else(denied)?);
+            let bytes = row.get_ref(1)?.as_blob().map_err(|_| bad("图片格式错误"))?;
+            if !bytes.starts_with(&[255, 216, 255]) {
+                return Err(bad("图片损坏"));
+            }
+            if dest.try_exists()? {
+                if fs::read(dest)? != bytes {
+                    return Err(bad("图片内容冲突"));
+                }
+            } else {
+                let file = dir.join(name);
+                use std::io::Write;
+                fs::File::create_new(&file)?.write_all(bytes)?;
+                files.push((file, dest));
+            }
+        }
+    }
+    Ok(files)
+}
+fn restore(app: &Server, h: HeaderMap, mode: String, tmp: Temp) -> Result<V> {
     let _lock = LOCK.lock().unwrap();
     let mut c = db()?;
     api::auth(app, &h, &c)?.require_admin()?;
@@ -231,13 +272,13 @@ fn restore(app: &Server, h: HeaderMap, mode: String, body: Bytes) -> Result<V> {
         return Err(bad("恢复模式错误"));
     }
     fs::create_dir_all(DIR)?;
-    let tmp = Temp(Path::new(DIR).join(uid()));
-    let full = body.starts_with(b"SQLite format 3\0");
+    let mut header = [0; 16];
+    let full =
+        fs::File::open(&tmp.0)?.read_exact(&mut header).is_ok() && &header == b"SQLite format 3\0";
     let config = if full {
         if mode != "replace" {
             return Err(bad("完整备份只能覆盖恢复"));
         }
-        fs::write(&tmp.0, &body)?;
         c.execute_batch("PRAGMA trusted_schema=OFF")?;
         c.execute(
             "ATTACH DATABASE ? AS incoming",
@@ -247,7 +288,16 @@ fn restore(app: &Server, h: HeaderMap, mode: String, body: Bytes) -> Result<V> {
         validate(&c, "incoming").map_err(|_| bad("备份完整性或表结构校验失败"))?;
         V::Null
     } else {
-        serde_json::from_slice(&body).map_err(|_| bad("文件损坏或格式错误"))?
+        serde_json::from_reader(std::io::BufReader::new(fs::File::open(&tmp.0)?))
+            .map_err(|_| bad("文件损坏或格式错误"))?
+    };
+    let dir = Path::new("/config/art").join(format!(".restore-{}", uid()));
+    fs::create_dir(&dir)?;
+    let staging = Staging(dir);
+    let images = if full {
+        stage_images(&c, &staging.0, Path::new("/config/art"))?
+    } else {
+        vec![]
     };
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     validate(&tx, "main")?;
@@ -271,35 +321,21 @@ fn restore(app: &Server, h: HeaderMap, mode: String, body: Bytes) -> Result<V> {
         }
         tx.execute("REPLACE INTO settings VALUES('secret',?)", [&app.key])?;
         tx.execute_batch("DELETE FROM settings WHERE k GLOB 'epoch*'; INSERT INTO settings SELECT 'epoch'||id,hex(randomblob(16)) FROM users;")?;
-        if tx
-            .prepare("SELECT 1 FROM incoming.sqlite_master WHERE name='images' AND type='table'")?
-            .exists([])?
-        {
-            let mut q = tx.prepare("SELECT name,body FROM incoming.images")?;
-            let mut rows = q.query([])?;
-            while let Some(r) = rows.next()? {
-                let p = art_path(&r.get::<_, String>(0)?)?;
-                let bytes: Vec<u8> = r.get(1)?;
-                if !bytes.starts_with(&[255, 216, 255]) {
-                    return Err(bad("图片损坏"));
-                }
-                if p.exists() {
-                    if fs::read(p)? != bytes {
-                        return Err(bad("图片内容冲突"));
-                    }
-                } else {
-                    let file = Temp(Path::new("/config/art").join(uid()));
-                    fs::write(&file.0, bytes)?;
-                    fs::rename(&file.0, p)?;
-                }
-            }
-        }
     } else {
         import(&tx, &config, mode == "replace")?;
     }
     validate(&tx, "main")?;
     tx.commit()?;
-    app.sessions.lock().unwrap().clear();
+    play::clear(app, None);
+    app.trigger.reconfigure();
+    app.trigger.request(0);
+    for (source, dest) in images {
+        if let Err(err) = fs::rename(source, dest) {
+            eprintln!("恢复已提交，暂存文件保留于 {}: {err}", staging.0.display());
+            std::mem::forget(staging);
+            return Err(bad("数据库已恢复，图片移入失败，请查看日志中的暂存路径"));
+        }
+    }
     Ok(json!({"snapshot":safety,"full":full}))
 }
 pub async fn upload(
@@ -308,12 +344,50 @@ pub async fn upload(
     h: HeaderMap,
     req: Request,
 ) -> Result<Json<V>> {
-    api::auth(&app, &h, &db()?)?.require_admin()?;
-    let body = axum::body::to_bytes(req.into_body(), 512 * 1024 * 1024)
+    const MAX: usize = 512 * 1024 * 1024;
+    let auth_app = app.clone();
+    let headers = h.clone();
+    tokio::task::spawn_blocking(move || api::auth(&auth_app, &headers, &db()?)?.require_admin())
+        .await??;
+    if !matches!(mode.as_str(), "merge" | "replace") {
+        return Err(bad("恢复模式错误"));
+    }
+    let guard = ACCESS
+        .try_write()
+        .map_err(|_| bad("资料库正忙，请等待扫描或写入完成后重试"))?;
+    let too_large = || {
+        Error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "上传文件上限为 512 MiB".into(),
+        )
+    };
+    if h.get("content-length")
+        .and_then(|x| x.to_str().ok()?.parse::<usize>().ok())
+        .is_some_and(|n| n > MAX)
+    {
+        return Err(too_large());
+    }
+    tokio::fs::create_dir_all(DIR).await?;
+    let tmp = Temp(Path::new(DIR).join(uid()));
+    let mut file = tokio::fs::File::create_new(&tmp.0).await?;
+    let mut remaining = MAX;
+    let mut body = req.into_body().into_data_stream();
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(30), body.next())
         .await
-        .map_err(|_| bad("上传失败，文件上限为 512 MB"))?;
+        .map_err(|_| bad("上传读取超时"))?
+    {
+        let chunk = chunk.map_err(|_| bad("上传读取失败"))?;
+        remaining = remaining.checked_sub(chunk.len()).ok_or_else(too_large)?;
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    drop(file);
     Ok(Json(
-        tokio::task::spawn_blocking(move || restore(&app, h, mode, body)).await??,
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            restore(&app, h, mode, tmp)
+        })
+        .await??,
     ))
 }
 #[test]
@@ -336,5 +410,40 @@ fn names_and_exports() -> Result<()> {
         assert!(path(&invalid).is_err());
     }
     assert!(art_path("../avatar.jpg").is_err());
+    Ok(())
+}
+
+#[test]
+fn failed_restore_discards_staged_images() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    c.execute_batch(
+        "ATTACH ':memory:' AS incoming; CREATE TABLE incoming.images(name TEXT, body BLOB)",
+    )?;
+    let name = format!("{}.jpg", uid());
+    c.execute("INSERT INTO incoming.images VALUES(?,x'FFD8FF00')", [&name])?;
+    let root = std::env::temp_dir().join(uid());
+    let dir = root.join("staging");
+    fs::create_dir_all(&dir)?;
+    {
+        let staging = Staging(dir.clone());
+        let tx = c.unchecked_transaction()?;
+        let files = stage_images(&tx, &staging.0, &root)?;
+        assert!(files[0].0.is_file());
+        assert!(!files[0].1.exists());
+        tx.rollback()?;
+    }
+    assert!(!dir.exists());
+    assert!(!root.join(&name).exists());
+    fs::create_dir(&dir)?;
+    c.execute(
+        "INSERT INTO incoming.images VALUES(?,x'00')",
+        [format!("{}.jpg", uid())],
+    )?;
+    {
+        let staging = Staging(dir);
+        assert!(stage_images(&c, &staging.0, &root).is_err());
+    }
+    assert_eq!(fs::read_dir(&root)?.count(), 0);
+    fs::remove_dir(root)?;
     Ok(())
 }

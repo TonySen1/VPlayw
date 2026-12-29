@@ -1,10 +1,10 @@
 import { Avatar, AvatarControls } from "./Profile";
 import { useState, type FormEvent } from "react";
 import { LogOut, Check } from "lucide-react";
-import type { Data } from "./model";
+import type { Data, Save } from "./model";
 type Props = {
   data: Data;
-  save: (op: string, payload?: unknown, stay?: boolean) => Promise<void>;
+  save: Save;
 };
 export function fields(e: FormEvent<HTMLFormElement>) {
   e.preventDefault();
@@ -24,15 +24,19 @@ function Credentials({
 }) {
   return (
     <>
-      <label>
-        用户名
-        <input
-          name="name"
-          defaultValue={name}
-          required
-          autoComplete="username"
-        />
-      </label>
+      {name ? (
+        <input type="hidden" value={name} name="name" />
+      ) : (
+        <label>
+          用户名
+          <input
+            name="name"
+            defaultValue={name}
+            required
+            autoComplete="username"
+          />
+        </label>
+      )}
       <label>
         {pin ? "4 位 PIN" : "管理员密码"}
         <input
@@ -56,27 +60,24 @@ export function Account({ data, save }: Props) {
     <>
       {" "}
       {users.map((x) => (
-        <button key={x.name} onClick={() => switchTo(x.name)}>
-          <Avatar user={x} />
-          {x.name} · {x.admin ? "管理员" : x.age + " 岁"}
-          {user.name === x.name && <Check />}
-        </button>
-      ))}
-      {account && (
-        <form key={account} onSubmit={(e) => save("login", fields(e))}>
-          <Credentials
-            name={account}
-            pin={!users.find((x) => x.name === account)?.admin}
-          />
-          <button className="gold">切换用户</button>
-        </form>
-      )}
-      {user.admin &&
-        users
-          .filter((x) => !x.admin && x.name === account)
-          .map((x) => (
-            <details key={x.id} open>
-              <summary>管理 {x.name}</summary>
+        <div className="member" key={x.id}>
+          <button
+            aria-expanded={account === x.name}
+            onClick={() => switchTo(account === x.name ? "" : x.name)}
+          >
+            <Avatar user={x} />
+            {x.name} · {x.admin ? "管理员" : x.age + " 岁"}
+            {user.name === x.name && <Check />}
+          </button>
+          {account === x.name && (
+            <form key={account} onSubmit={(e) => save("login", fields(e))}>
+              <Credentials name={account} pin={!x.admin} />
+              <button className="gold">切换用户</button>
+            </form>
+          )}
+          {user.admin && !x.admin && account === x.name && (
+            <section>
+              <h3>管理 {x.name}</h3>
               <AvatarControls user={x} save={save} />
               <form
                 onSubmit={(e) => {
@@ -117,8 +118,10 @@ export function Account({ data, save }: Props) {
                   确认删除
                 </button>
               </details>
-            </details>
-          ))}
+            </section>
+          )}
+        </div>
+      ))}
       {user.admin && (
         <details>
           <summary>修改管理员密码</summary>

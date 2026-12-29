@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { Search, X } from "lucide-react";
-import { api, kinds, cover, type Media } from "./model";
+import { api, displayTitle, kinds, cover, type Media } from "./model";
 
 export function InstantSearch({
   query,
@@ -16,16 +16,22 @@ export function InstantSearch({
     [index, select] = useState(-1);
   const root = useRef<HTMLDivElement>(null);
   const visible = open && !!draft.trim();
+  const [failed, fail] = useState(false),
+    [attempt, retry] = useState(0);
   const [total, count] = useState<number>();
   const [items, show] = useState<Media[]>([]);
   useEffect(() => {
     if (!visible) return;
+    fail(false);
+    show([]);
+    count(undefined);
+    select(-1);
     const cancel = new AbortController();
     const timer = setTimeout(
       () =>
         api<{ items: Media[]; total: number }>(
           "search",
-          { q: draft.trim(), grouped: true, limit: 8 },
+          { q: draft.trim(), grouped: true, limit: 8, include_facets: false },
           false,
           cancel.signal,
         )
@@ -35,14 +41,16 @@ export function InstantSearch({
               count(x.total);
             }
           })
-          .catch(() => {}),
+          .catch(() => {
+            if (!cancel.signal.aborted) fail(true);
+          }),
       180,
     );
     return () => {
       clearTimeout(timer);
       cancel.abort();
     };
-  }, [draft, visible]);
+  }, [draft, visible, attempt]);
   const rows = Object.keys(kinds)
     .flatMap((kind) => items.filter((x) => x.kind === kind))
     .slice(0, 8);
@@ -92,7 +100,10 @@ export function InstantSearch({
           if (e.key === "Escape") {
             e.stopPropagation();
             close();
-            e.currentTarget.blur();
+            if (!visible) {
+              set("");
+              e.currentTarget.blur();
+            }
           }
           if (e.key === "Enter" && draft.trim()) {
             e.preventDefault();
@@ -142,7 +153,7 @@ export function InstantSearch({
                 >
                   <img src={cover(x)} alt="" />
                   <span>
-                    {x.show || x.title}
+                    {x.show || displayTitle(x)}
                     <small>
                       {[x.year, kinds[x.kind]].filter(Boolean).join(" · ")}
                     </small>
@@ -151,9 +162,19 @@ export function InstantSearch({
               </div>
             ))}
           </div>
-          <button className="allHits" onClick={() => choose()}>
-            查看全部{total === undefined ? "结果" : " " + total + " 条结果"}
-          </button>
+          {failed ? (
+            <div role="status">
+              搜索失败<button onClick={() => retry((n) => n + 1)}>重试</button>
+            </div>
+          ) : total === undefined ? (
+            <p role="status">正在搜索…</p>
+          ) : !total ? (
+            <p role="status">没有匹配的媒体</p>
+          ) : (
+            <button className="allHits" onClick={() => choose()}>
+              查看全部 {total} 条结果
+            </button>
+          )}
         </div>
       )}
     </div>

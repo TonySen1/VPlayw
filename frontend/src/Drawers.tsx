@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { Account, fields } from "./Panels";
 import { Keys } from "./UserMenu";
-import { Plus, X } from "lucide-react";
+import { useDialog } from "./useDialog";
+import { X } from "lucide-react";
 import {
   kinds,
   api,
   code,
+  cover,
+  displayTitle,
   type Group,
   type Lib,
   type Media,
@@ -19,10 +22,8 @@ type Props = {
   close: () => void;
   navigate: (p: string) => void;
   lib: Lib;
-  m?: Media;
   group?: Group;
   edit: (g: Group) => void;
-  addList: (k: Group["kind"]) => void;
 };
 export function Drawers({
   data,
@@ -31,32 +32,34 @@ export function Drawers({
   close,
   navigate,
   lib,
-  m,
   group,
   edit,
-  addList,
 }: Props) {
-  const { items, lists } = data;
+  const [failed, setFailed] = useState(false);
+  const dialog = useDialog<HTMLDivElement>(close);
   const [query, search] = useState(""),
     [offset, page] = useState(0),
     [matches, results] = useState<{ items: Media[]; total: number }>();
   useEffect(() => {
-    if (side !== "list" || !query.trim()) {
-      results(undefined);
-      return;
-    }
+    if (side !== "list") return;
+    results(undefined);
+    setFailed(false);
     const controller = new AbortController();
     const timer = setTimeout(
       () =>
         api<{ items: Media[]; total: number }>(
           "search",
-          { q: query, offset, limit: 50 },
+          { q: query.trim(), offset, limit: 50, include_facets: false },
           false,
           controller.signal,
         )
-          .then(results)
-          .catch(() => {}),
-      180,
+          .then((value) => {
+            if (!controller.signal.aborted) results(value);
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) setFailed(true);
+          }),
+      query.trim() ? 180 : 0,
     );
     return () => {
       clearTimeout(timer);
@@ -69,9 +72,15 @@ export function Drawers({
     <>
       {" "}
       <button className="shade" onClick={() => close()} aria-label="关闭面板" />
-      <div className="drawer">
+      <div
+        className="drawer"
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="drawer-title"
+      >
         <div className="drawerHeading">
-          <h2>
+          <h2 id="drawer-title">
             {side === "library"
               ? lib.id
                 ? "库设置"
@@ -80,11 +89,9 @@ export function Drawers({
                 ? "家庭成员"
                 : side === "keys"
                   ? "键盘快捷键"
-                  : side === "add"
-                    ? "添加到"
-                    : group
-                      ? (group.id ? "管理" : "新建") + groupLabel(group.kind)
-                      : ""}
+                  : group
+                    ? (group.id ? "管理" : "新建") + groupLabel(group.kind)
+                    : ""}
           </h2>
           <button className="exit" aria-label="关闭" onClick={close}>
             <X />
@@ -134,9 +141,8 @@ export function Drawers({
                 <p>将删除库内记录和进度，保留原文件。</p>
                 <button
                   type="button"
-                  onClick={() => {
-                    save("removeLibrary", lib);
-                    navigate("home");
+                  onClick={async () => {
+                    if (await save("removeLibrary", lib)) navigate("home");
                   }}
                 >
                   确认移除
@@ -148,29 +154,6 @@ export function Drawers({
         {side === "switch" && <Account data={data} save={save} />}
         {side === "keys" && <Keys />}
 
-        {side === "add" && m && (
-          <>
-            {lists.map((g) => (
-              <button
-                key={g.id}
-                disabled={g.items.includes(m.id)}
-                onClick={() =>
-                  save("list", { ...g, items: [...g.items, m.id] })
-                }
-              >
-                {groupLabel(g.kind)} · {g.name}
-              </button>
-            ))}
-            <button onClick={() => addList("collection")}>
-              <Plus />
-              新建合集
-            </button>
-            <button onClick={() => addList("playlist")}>
-              <Plus />
-              新建播放列表
-            </button>
-          </>
-        )}
         {side === "list" && group && (
           <form
             onSubmit={(e) =>
@@ -194,9 +177,8 @@ export function Drawers({
                 <summary>删除列表</summary>
                 <button
                   type="button"
-                  onClick={() => {
-                    save("removeList", group);
-                    navigate("home");
+                  onClick={async () => {
+                    if (await save("removeList", group)) navigate("home");
                   }}
                 >
                   确认删除
@@ -222,6 +204,9 @@ export function Drawers({
                 >
                   上一页
                 </button>
+                <span>
+                  {offset + 1}–{offset + matches.items.length} / {matches.total}
+                </span>
                 <button
                   type="button"
                   disabled={offset + 50 >= matches.total}
@@ -231,7 +216,17 @@ export function Drawers({
                 </button>
               </div>
             )}
-            {(matches?.items ?? items).map((x) => (
+            {!matches && (
+              <p role="status">
+                {failed ? "加载失败，请重新搜索" : "正在加载媒体…"}
+              </p>
+            )}
+            {matches && !matches.items.length && (
+              <p role="status">
+                {query.trim() ? "没有匹配的媒体" : "暂无媒体"}
+              </p>
+            )}
+            {matches?.items.map((x) => (
               <label className="choice" key={x.id}>
                 <input
                   type="checkbox"
@@ -245,7 +240,19 @@ export function Drawers({
                     })
                   }
                 />
-                {x.title} {code(x)}
+                <img loading="lazy" decoding="async" src={cover(x)} alt="" />
+                <span>
+                  {displayTitle(x)}
+                  <small>
+                    {[
+                      x.show,
+                      code(x),
+                      data.libs.find((l) => l.id === x.lib)?.name,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </small>
+                </span>
               </label>
             ))}
           </form>

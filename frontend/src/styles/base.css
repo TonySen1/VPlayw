@@ -1,0 +1,204 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  border-radius: var(--r8);
+  background: none;
+  padding: 10px 14px;
+  min-width: 0;
+}
+button,
+.actions,
+header,
+.search,
+.controls,
+.playing,
+.logo,
+.choice,
+h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+button {
+  cursor: pointer;
+  justify-content: center;
+  font-weight: 550;
+  transition:
+    background 0.16s,
+    color 0.16s;
+  min-height: 42px;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+button:hover,
+.actions button,
+select {
+  background: var(--hover);
+}
+button.active,
+button.active:hover {
+  background: #ffba4217;
+  color: var(--accent);
+}
+button.gold,
+.actions button.gold,
+.quick {
+  color: var(--inverse);
+  background: var(--accent);
+  font-weight: 700;
+}
+button.gold:hover,
+.actions button.gold:hover,
+.quick:hover {
+  background: #ffd17e;
+}
+button svg,
+.search svg,
+.filters svg {
+  width: 19px;
+  height: 19px;
+  flex: none;
+}
+input,
+select,
+textarea {
+  background: #ffffff0b;
+  border: 1px solid #ffffff19;
+}
+input[type="checkbox"],
+input[type="range"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+option {
+  background: #25262d;
+}
+textarea {
+  min-height: 110px;
+  resize: vertical;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+label {
+  display: grid;
+  gap: 7px;
+  color: #d1d4dc;
+  font-size: 14px;
+}
+small,
+p,
+h3,
+aside button {
+  color: var(--muted);
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: clamp(28px, 4vw, 60px);
+  letter-spacing: -0.035em;
+  line-height: 1.16;
+  overflow-wrap: anywhere;
+}
+h2 {
+  font-size: 21px;
+  letter-spacing: -0.03em;
+}
+p {
+  max-width: 68ch;
+  overflow-wrap: anywhere;
+}
+h3 {
+  justify-content: space-between;
+  font-size: 13px;
+  margin: 26px 0 var(--s4) 14px;
+}
+small {
+  font-size: 13px;
+}
+form,
+.drawer section,
+.pop {
+  display: grid;
+  gap: 18px;
+}
+form {
+  margin: var(--s16) 0 28px;
+}
+form > * {
+  min-width: 0;
+}
+details {
+  margin: var(--s20) 0;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.choice {
+  cursor: pointer;
+}
+body:has([aria-modal="true"], .cinema) {
+  overflow: hidden;
+}
+.skeleton,
+.poster:has(img:not(.loaded, .failed)) {
+  background: linear-gradient(
+      110deg,
+      var(--panel) 30%,
+      #303440 46%,
+      var(--panel) 62%
+    )
+    100% 0 / 230% 100%;
+  animation: shimmer 1.65s linear infinite;
+}
+@keyframes shimmer {
+  to {
+    background-position: -100% 0;
+  }
+}
+.actions {
+  flex-wrap: wrap;
+  gap: var(--s12);
+}
+.actions button.gold {
+  padding-inline: var(--s24);
+}
+main section {
+  margin-top: var(--s32);
+}
+.libTitle nav,
+.settingsPage footer,
+.editor footer,
+.editTitle,
+.collectionGrid {
+  display: flex;
+  gap: var(--s8);
+  align-items: center;
+}
+.inlineSetting > span,
+.seasonBar,
+.subtitleSync > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

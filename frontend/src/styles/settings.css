@@ -1,0 +1,406 @@
+.settingsPage {
+  width: min(760px, 100%);
+  margin: var(--s8) auto 0;
+}
+.settingsPage h1 {
+  font-size: 28px;
+  font-weight: 600;
+  margin: var(--s8) 0 var(--s24);
+}
+.settingsPage form {
+  gap: var(--s24);
+  margin-top: 26px;
+}
+.settingsPage label {
+  max-width: 540px;
+  justify-items: start;
+  font-weight: 600;
+}
+.settingsPage input:not([type="checkbox"]),
+.settingsPage select {
+  width: 100%;
+  background: #141519;
+  border-radius: var(--r4);
+  padding: var(--s8) var(--s12);
+}
+.settingsPage input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+.settingsPage small {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.settingsPage p {
+  margin: var(--s12) 0;
+}
+.settingsPage footer,
+.settingsPage section {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.settingsPage form .gold {
+  justify-self: start;
+  border-radius: var(--r4);
+}
+.inlineSetting {
+  cursor: pointer;
+}
+.inlineSetting input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.settingsPage .inlineSetting small {
+  padding-left: 28px;
+  color: #a6abb5;
+}
+.settingsPage a.secondary {
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.settingsPage a.secondary,
+button.secondary,
+.subtitleSync button {
+  border: 1px solid #ffffff20;
+  background: #ffffff0e;
+  padding: var(--s8) 13px;
+  border-radius: var(--r8);
+}
+.settingsPage a.secondary:hover,
+button.secondary:hover,
+.subtitleSync button:hover {
+  background: #ffffff20;
+}
+.avatarActions {
+  gap: 9px;
+}
+.avatarActions label,
+.avatarActions button,
+.profileCard > button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  font-size: 13px;
+  color: #efeff1;
+  padding: 7px var(--s12);
+  background: #ffffff0e;
+  border-radius: var(--r4);
+  cursor: pointer;
+}
+.avatarActions label {
+  color: #241804;
+  background: var(--accent);
+  font-weight: 650;
+  overflow: hidden;
+}
+.avatarActions label:focus-within {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+}
+.avatarActions label input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+.avatarActions button svg {
+  width: 15px;
+  height: 15px;
+}
+.avatarActions button:hover,
+.profileCard > button:hover {
+  background: #ffffff1f;
+}
+.avatarActions small {
+  color: #ffad99;
+}
+.settingsPage .avatarActions,
+.drawer .avatarActions {
+  margin: 14px 0;
+}
+.profilePage {
+  max-width: 940px;
+  margin: 6px auto;
+}
+.profilePage h2 {
+  font-size: 21px;
+  margin-bottom: 18px;
+}
+.profileCard {
+  display: flex;
+  align-items: center;
+  gap: var(--s24);
+  padding: 25px;
+  background: #1b1d22;
+  border-radius: var(--r12);
+  border: 1px solid var(--line);
+}
+.personInfo {
+  min-width: 0;
+  flex: 1;
+}
+.personInfo h1 {
+  font-size: clamp(19px, 2vw, 26px);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.badges {
+  display: flex;
+  gap: var(--s8);
+  margin: 10px 0 var(--s16);
+}
+.badges span {
+  color: #c1c5ce;
+  background: #ffffff0b;
+  padding: 2px var(--s8);
+  border-radius: var(--r4);
+  font-size: 12px;
+}
+.badges span:first-child {
+  color: var(--accent);
+  background: #ffa62312;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin: 18px 0 34px;
+}
+.stats div {
+  display: grid;
+  gap: 3px;
+  padding: var(--s16) 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r8);
+  background: #17191e;
+}
+.stats strong,
+.historyRow {
+  font-variant-numeric: tabular-nums;
+}
+.stats strong {
+  font-size: 28px;
+  line-height: 1.25;
+}
+.historyRow {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 40px minmax(0, 1fr) 150px 190px 20px;
+  gap: 18px;
+  align-items: center;
+  justify-items: start;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 11px var(--s8);
+}
+.historyRow img {
+  width: 40px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: var(--r4);
+}
+.historyRow span {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.historyRow time {
+  font-size: 13px;
+  color: var(--muted);
+  justify-self: end;
+  white-space: nowrap;
+}
+.historyRow progress {
+  display: block;
+  width: 120px;
+  height: 5px;
+  accent-color: var(--accent);
+  margin: var(--s4) 0 0;
+}
+.historyRow svg {
+  color: var(--muted);
+  width: 16px;
+}
+.historyRow .done {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.historyRow .done svg {
+  color: var(--accent);
+}
+.settingsPage footer button:not(.gold) {
+  background: #ffffff0e;
+  border: 1px solid #ffffff20;
+}
+.settingsPage footer button:not(.gold):hover {
+  background: #ffffff20;
+}
+.sessionPoster {
+  width: 48px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: var(--r4);
+  box-shadow: 0 2px 9px #0005;
+}
+.sessionInfo {
+  min-width: 0;
+}
+.sessionCard {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: clamp(10px, 2vw, 18px);
+  align-items: start;
+  margin-top: var(--s16);
+  background: #23262d;
+  border: 1px solid var(--line);
+  border-radius: var(--r12);
+  padding: 18px;
+}
+.sessionLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.sessionCard progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+  margin-bottom: var(--s12);
+}
+
+.advanced {
+  color: var(--secondary);
+  padding: var(--s4) 0;
+  min-height: 36px;
+}
+.advanced i {
+  background: #424854;
+  border-radius: var(--r12);
+  padding: 3px;
+  width: 36px;
+}
+.advanced i:before {
+  content: "";
+  display: block;
+  width: 15px;
+  height: 15px;
+  border-radius: var(--r8);
+  background: var(--text);
+}
+.advanced[aria-checked="true"] i {
+  background: var(--accent);
+}
+.advanced[aria-checked="true"] i:before {
+  margin-left: auto;
+  background: var(--inverse);
+}
+.maintenanceHelp {
+  display: block;
+  margin: var(--s24) 0 var(--s12);
+  padding-top: var(--s16);
+  border-top: 1px solid var(--line);
+}
+.diag {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 1px;
+  border-radius: var(--r12);
+  overflow: hidden;
+  margin: var(--s20) 0;
+}
+.diag.skeleton {
+  display: block;
+  padding: var(--s24);
+  min-height: 160px;
+}
+.diag div {
+  padding: var(--s16);
+  background: var(--panel);
+}
+.diag dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.diag dd {
+  margin: var(--s4) 0 0;
+  overflow-wrap: anywhere;
+}
+.settingsPage .backupFile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: var(--s16);
+  border: 1px dashed #ffffff40;
+  border-radius: var(--r8);
+  cursor: pointer;
+  margin: var(--s16) 0;
+  overflow-wrap: anywhere;
+}
+.backupFile:focus-within,
+.backupFile:hover {
+  outline: 1px solid var(--accent);
+}
+.backupFile strong {
+  color: var(--accent);
+}
+.backupRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  gap: var(--s8);
+  padding: var(--s12) 0;
+}
+.backupRow > span:first-child {
+  flex: 1 1 240px;
+}
+.member {
+  padding: var(--s8) 0;
+  border-bottom: 1px solid var(--line);
+}
+.member > button[aria-expanded="true"] {
+  background: var(--panel);
+}
+.member form {
+  padding-inline: var(--s12);
+}
+
+.plexSettings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s12);
+  margin-top: var(--s24);
+}
+.plexSettings h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.plexSettings label {
+  display: flex;
+  align-items: center;
+  gap: var(--s8);
+}
+.plexSettings textarea {
+  width: 100%;
+  padding: var(--s12);
+  background: #141519;
+  color: inherit;
+  font: 13px/1.5 monospace;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+.plexSettings > button {
+  justify-self: start;
+}

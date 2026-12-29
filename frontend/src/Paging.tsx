@@ -80,11 +80,17 @@ export function usePages(
   return { pages, rangeTo };
 }
 export function VirtualGrid({
+  density,
+  square,
+  loading,
   total,
   get,
   render,
   rangeTo,
 }: {
+  density: string;
+  square: boolean;
+  loading: boolean;
   total: number;
   get: (i: number) => Media | undefined;
   render: (x: Media) => ReactNode;
@@ -106,7 +112,7 @@ export function VirtualGrid({
         cols = style.gridTemplateColumns.split(" ").length || 1;
       const width =
         (grid.clientWidth - (cols - 1) * parseFloat(style.columnGap)) / cols;
-      const height = Math.ceil(width * 1.5) + 78;
+      const height = Math.ceil(width * (square ? 1 : 1.5)) + 78;
       const top = -grid.getBoundingClientRect().top;
       const first = Math.max(0, Math.floor(top / height) - 3) * cols,
         last = Math.min(
@@ -139,12 +145,13 @@ export function VirtualGrid({
       window.removeEventListener("scroll", schedule);
       cancelAnimationFrame(frame);
     };
-  }, [total, rangeTo]);
+  }, [total, rangeTo, square, density]);
   const { first, last, height, cols } = bounds;
   return (
     <div
       ref={root}
-      className="grid"
+      className={"grid" + (square ? " square" : "")}
+      aria-busy={loading}
       style={{
         paddingTop: Math.floor(first / cols) * height,
         paddingBottom: Math.max(0, Math.ceil((total - last) / cols)) * height,
@@ -153,10 +160,14 @@ export function VirtualGrid({
       }}
     >
       {Array.from(
-        { length: Math.max(0, Math.min(last, total) - first) },
+        { length: loading ? 12 : Math.max(0, Math.min(last, total) - first) },
         (_, n) => {
           const x = get(first + n);
-          return x ? render(x) : <div key={"pending" + n} />;
+          return x ? (
+            render(x)
+          ) : (
+            <div className="skeleton posterSkeleton" key={"pending" + n} />
+          );
         },
       )}
     </div>

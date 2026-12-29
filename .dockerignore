@@ -9,5 +9,6 @@
 !frontend/src/**
 !frontend/index.html
 !frontend/tsconfig.json
+!frontend/vite.config.mjs
 
 .Codex/

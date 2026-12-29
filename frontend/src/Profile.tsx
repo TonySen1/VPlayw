@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Camera, Check, ChevronRight, Settings, Trash2 } from "lucide-react";
 import {
   clock,
+  displayTitle,
   code,
   cover,
   type Data,
@@ -143,9 +144,9 @@ export function Profile({
       {!recent.length && <p>暂无观看记录</p>}
       {recent.map((x) => (
         <button key={x.id} className="historyRow" onClick={() => view(x)}>
-          <img alt="" src={cover(x)} />
+          <img alt="" loading="lazy" decoding="async" src={cover(x)} />
           <span>
-            {x.title}
+            {[x.show, displayTitle(x)].filter(Boolean).join(" · ")}
             {!x.title.toUpperCase().includes(code(x)) && " " + code(x)}
           </span>
           {x.watched ? (

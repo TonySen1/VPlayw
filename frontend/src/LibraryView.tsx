@@ -1,8 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Popup, LibraryMenu } from "./UserMenu";
 import {
+  displayTitle,
   remaining,
   clock,
+  genreTags,
   code,
   cover,
   type Save,
@@ -53,7 +55,6 @@ export function LibraryTitle({
             <LibraryMenu lib={library} save={save} edit={addLibrary} />
           )}
         </div>
-        {(!library || query) && <small>{data.settings.name}</small>}
       </div>
       {library && !query && (
         <nav>
@@ -69,6 +70,7 @@ export function LibraryTitle({
         </nav>
       )}
       <select
+        title="海报尺寸"
         aria-label="海报尺寸"
         value={prefs.density}
         onChange={(e) => update({ ...prefs, density: e.target.value })}
@@ -92,7 +94,6 @@ export function SelectionBar({
   create,
   lists,
   save,
-  exit,
   selectAll,
   count,
   ids,
@@ -100,7 +101,6 @@ export function SelectionBar({
   create: (kind: Group["kind"], items: number[]) => void;
   lists: Group[];
   save: Save;
-  exit: () => void;
   selectAll: () => void;
   count: number;
   ids: number[];
@@ -139,8 +139,45 @@ export function SelectionBar({
           <button onClick={() => create("playlist", ids)}>新建播放列表</button>
         </>
       )}
-      <button onClick={exit}>退出多选</button>
     </div>
+  );
+}
+function GenrePicker({
+  tags,
+  value,
+  choose,
+}: {
+  tags: string[];
+  value: string;
+  choose: Field;
+}) {
+  const [q, search] = useState("");
+  const matches = tags.filter((t) =>
+    t.toLowerCase().includes(q.trim().toLowerCase()),
+  );
+  return (
+    <Popup label="类型" cls="genrePicker" trigger={value || "全部类型"}>
+      <input
+        type="search"
+        aria-label="搜索类型"
+        placeholder="搜索类型"
+        value={q}
+        onChange={(e) => search(e.target.value)}
+      />
+      {["", ...matches].map((t) => (
+        <button
+          key={t}
+          aria-pressed={t === value}
+          onClick={() => {
+            choose(t);
+            search("");
+          }}
+        >
+          {t || "全部类型"}
+        </button>
+      ))}
+      {!matches.length && <small>没有匹配的类型</small>}
+    </Popup>
   );
 }
 export function Filters({
@@ -192,11 +229,17 @@ export function Filters({
   user: Data["user"];
   save: Save;
 }) {
+  const tags = [...new Set(all.flatMap((x) => genreTags(x.genre)))].sort(
+    (a, b) => a.localeCompare(b, "zh-CN"),
+  );
+  const [expanded, expand] = useState(false);
+  const active = [genre, watched, pixels, year].filter(Boolean).length;
   return (
     <div className="actions filters">
-      <SlidersHorizontal />
       {(query ? all.some((x) => x.kind === "tv") : library?.kind === "tv") && (
         <select
+          className="groupView"
+          title="剧集视图"
           aria-label="剧集视图"
           value={grouped ? "show" : "episode"}
           onChange={(e) => groupByShow(e.target.value === "show")}
@@ -214,71 +257,89 @@ export function Filters({
         <option value="name">名称</option>
         <option value="year">年份</option>
         <option value="duration">时长</option>
-        <option value="album">专辑 / 曲目</option>
+        {(library?.kind === "music" ||
+          (!library && all.some((x) => x.kind === "music"))) && (
+          <option value="album">专辑 / 曲目</option>
+        )}
       </select>
-      <select
-        value={watched}
-        aria-label="观看状态"
-        onChange={(e) => filter(e.target.value)}
+      <button
+        className="expandFilters"
+        aria-expanded={expanded}
+        onClick={() => expand(!expanded)}
       >
-        <option value="">所有状态</option>
-        <option value="0">未看</option>
-        <option value="1">已看</option>
-      </select>
-      <select
-        value={genre}
-        aria-label="类型"
-        onChange={(e) => choose(e.target.value)}
-      >
-        <option value="">全部类型</option>
-        {[...new Set(all.map((x) => x.genre).filter(Boolean))].map((g) => (
-          <option key={g}>{g}</option>
-        ))}
-      </select>
-      {all.some((x) => x.kind === "movie" || x.kind === "tv") && (
+        <SlidersHorizontal />
+        筛选{active || ""}
+      </button>
+      <div className={"filterOptions" + (expanded ? " expanded" : "")}>
         <select
-          value={pixels}
-          aria-label="分辨率"
-          onChange={(e) => setPixels(e.target.value)}
+          value={watched}
+          aria-label="观看状态"
+          onChange={(e) => filter(e.target.value)}
         >
-          <option value="">全部分辨率</option>
-          {["4K", "1080p", "720p 及以下"].map((x) => (
-            <option key={x}>{x}</option>
-          ))}
+          <option value="">所有状态</option>
+          <option value="0">未看</option>
+          <option value="1">已看</option>
         </select>
-      )}
-      <select
-        value={year}
-        aria-label="年份"
-        onChange={(e) => setYear(e.target.value)}
-      >
-        <option value="">全部年份</option>
-        {[...new Set(all.map((x) => x.year).filter(Boolean))]
-          .sort((a, b) => Number(b) - Number(a))
-          .map((y) => (
-            <option key={y}>{y}</option>
-          ))}
-      </select>
-      {(watched || genre || pixels || year) && (
-        <button
-          className="clearFilters"
-          onClick={() => {
-            filter("");
-            choose("");
-            setPixels("");
-            setYear("");
-          }}
+        {tags.length > 6 ? (
+          <GenrePicker tags={tags} value={genre} choose={choose} />
+        ) : (
+          <select
+            value={genre}
+            aria-label="类型"
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">全部类型</option>
+            {tags.map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+        )}
+        {all.some((x) => x.kind === "movie" || x.kind === "tv") && (
+          <select
+            value={pixels}
+            aria-label="分辨率"
+            onChange={(e) => setPixels(e.target.value)}
+          >
+            <option value="">全部分辨率</option>
+            {["4K", "1080p", "720p 及以下"].map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        )}
+        <select
+          value={year}
+          aria-label="年份"
+          onChange={(e) => setYear(e.target.value)}
         >
-          重置筛选
-        </button>
-      )}
+          <option value="">全部年份</option>
+          {[...new Set(all.map((x) => x.year).filter(Boolean))]
+            .sort((a, b) => Number(b) - Number(a))
+            .map((y) => (
+              <option key={y}>{y}</option>
+            ))}
+        </select>
+        {(watched || genre || pixels || year) && (
+          <button
+            className="clearFilters"
+            onClick={() => {
+              filter("");
+              choose("");
+              setPixels("");
+              setYear("");
+            }}
+          >
+            重置筛选
+          </button>
+        )}
+      </div>
       <b className="total">{total}</b>
       <div className="spacer" />
       <button aria-pressed={multi} onClick={toggleMulti}>
-        多选
+        {multi ? "退出多选" : "多选"}
       </button>
       <button
         disabled={!visible.length}
+        title="全部播放"
         aria-label="全部播放"
         onClick={() => playAll()}
       >
@@ -286,6 +347,7 @@ export function Filters({
       </button>
       <button
         disabled={!visible.length}
+        title="随机播放"
         aria-label="随机播放"
         onClick={() => playAll(true)}
       >
@@ -293,6 +355,7 @@ export function Filters({
       </button>
       {user.admin && library && (
         <button
+          title="扫描库"
           aria-label="扫描库"
           onClick={() => save("scan", { id: library.id })}
         >
@@ -315,6 +378,7 @@ export function Poster({
   user,
   save,
   act,
+  addOptions,
 }: {
   x: Media;
   wide: boolean;
@@ -327,6 +391,7 @@ export function Poster({
   view: (x: Media) => void;
   user: Data["user"];
   save: Save;
+  addOptions: ReactNode;
   act: (x: Media, mode: string, series: boolean) => void;
 }) {
   const article = useRef<HTMLElement>(null);
@@ -367,7 +432,15 @@ export function Poster({
                 x.kind === "photo" || x.kind === "music" ? start(x) : view(x)
         }
       >
-        <img loading="lazy" src={cover(x, wide)} alt={x.title} />
+        <img
+          key={cover(x, wide)}
+          loading="lazy"
+          decoding="async"
+          src={cover(x, wide)}
+          alt={displayTitle(x)}
+          onLoad={(e) => e.currentTarget.classList.add("loaded")}
+          onError={(e) => e.currentTarget.classList.add("failed")}
+        />
         {selected !== undefined && (
           <span className="pickMark">{selected && <Check />}</span>
         )}
@@ -388,12 +461,16 @@ export function Poster({
         <>
           <button
             className="quick"
-            aria-label={"播放 " + (group ? x.show : x.title)}
+            title={"播放 " + (group ? x.show : displayTitle(x))}
+            aria-label={"播放 " + (group ? x.show : displayTitle(x))}
             onClick={() => start(x)}
           >
             <Play fill="currentColor" />
           </button>
-          <Popup label={(group ? x.show : x.title) + " 操作"} cls="cardMenu">
+          <Popup
+            label={(group ? x.show : displayTitle(x)) + " 操作"}
+            cls="cardMenu"
+          >
             {user.admin && (
               <button onClick={() => act(x, "edit", !!group)}>
                 编辑资料 / 更换封面背景
@@ -423,9 +500,10 @@ export function Poster({
                 刷新元数据
               </button>
             )}
-            <button onClick={() => act(x, "add", false)}>
-              添加到合集 / 播放列表
-            </button>
+            <details>
+              <summary>添加到合集 / 播放列表</summary>
+              {addOptions}
+            </details>
           </Popup>
         </>
       )}
@@ -433,7 +511,7 @@ export function Poster({
         className="caption"
         onClick={selected !== undefined ? toggle : () => view(x)}
       >
-        {group ? x.show : x.title}
+        {group ? x.show : displayTitle(x)}
       </button>
       <small>
         {context === "episode"

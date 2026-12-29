@@ -32,7 +32,7 @@ fn patch(v: &V) -> Result<V> {
             changed.push(key);
         }
     }
-    if let Some(locks) = v.get("locked") {
+    if let Some(locks) = v.get("lockedFields").or_else(|| v.get("locked")) {
         let keys: Vec<String> =
             serde_json::from_value(locks.clone()).map_err(|_| bad("无效锁定字段"))?;
         if keys.iter().any(|k| !FIELDS.contains(&k.as_str())) {
@@ -252,16 +252,16 @@ pub fn edit(c: &mut Connection, id: i64, path: &Path, v: &V, art_only: bool) -> 
     }
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let (lib, show): (i64, Option<String>) = tx.query_row(
-        "SELECT lib,json_extract(data,'$.show') FROM media WHERE id=?",
+        "SELECT lib,json_extract(json_patch(data,edits),'$.show') FROM media WHERE id=?",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let series = v["series"] == true && show.is_some();
+    let series = v["series"] == true && show.as_deref().is_some_and(|s| !s.is_empty());
     if series && fields.get("title").is_some() {
         fields["show"] = fields["title"].clone();
     }
     let mut q = tx.prepare(
-        "SELECT id,edits FROM media WHERE id=? OR (? AND lib=? AND json_extract(data,'$.show')=?)",
+        "SELECT id,edits FROM media WHERE id=? OR (? AND lib=? AND json_extract(json_patch(data,edits),'$.show')=?)",
     )?;
     let targets = q
         .query_map(params![id, series, lib, show], |r| {
@@ -269,26 +269,67 @@ pub fn edit(c: &mut Connection, id: i64, path: &Path, v: &V, art_only: bool) -> 
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(q);
-    let mut old = vec![];
+    let mut old = std::collections::HashSet::new();
+    let changed: Vec<String> = if let Some(keys) = v.get("changedFields") {
+        serde_json::from_value(keys.clone()).map_err(|_| bad("无效修改字段"))?
+    } else {
+        FIELDS
+            .iter()
+            .filter(|k| fields.get(**k).is_some())
+            .map(|k| k.to_string())
+            .collect()
+    };
     for (target, raw) in targets {
         let mut edits: V = serde_json::from_str(&raw)?;
+        let original = edits.clone();
+        let protected = |key: &str| {
+            original["locked"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == key))
+                || original.get("locked").is_none() && original.get(key).is_some()
+        };
         for (key, value) in fields.as_object().unwrap() {
-            if matches!(key.as_str(), "customCover" | "customBg")
-                && let Some(previous) = edits[key].as_str()
-            {
-                old.push((previous.to_owned(), key == "customBg"))
+            if key == "locked" {
+                continue;
             }
-            if key == "locked" && series && target != id {
-                let mut merged = edits[key].as_array().cloned().unwrap_or_default();
-                for field in value.as_array().unwrap() {
-                    if !merged.contains(field) {
-                        merged.push(field.clone())
+            let art = matches!(key.as_str(), "customCover" | "customBg");
+            let field = if key == "show" { "title" } else { key.as_str() };
+            if target != id && (protected(field) || (!art && !changed.iter().any(|x| x == field))) {
+                continue;
+            }
+            if art && let Some(previous) = edits[key].as_str() {
+                old.insert((previous.to_owned(), key == "customBg"));
+            }
+            edits[key] = value.clone();
+        }
+        if let Some(locks) = fields["locked"].as_array() {
+            if target == id {
+                edits["locked"] = json!(locks);
+            } else {
+                let mut merged = original["locked"].as_array().cloned().unwrap_or_else(|| {
+                    FIELDS
+                        .iter()
+                        .filter(|k| protected(k))
+                        .map(|k| json!(k))
+                        .collect()
+                });
+                for key in locks {
+                    if changed.iter().any(|x| key == x)
+                        && fields.get(strval(key)).is_some()
+                        && !merged.contains(key)
+                    {
+                        merged.push(key.clone());
                     }
                 }
-                edits[key] = json!(merged)
-            } else {
-                edits[key] = value.clone()
+                if !merged.is_empty() {
+                    edits["locked"] = json!(merged);
+                } else if edits != original {
+                    edits["locked"] = json!([]);
+                }
             }
+        }
+        if edits == original {
+            continue;
         }
         tx.execute(
             "UPDATE media SET edits=? WHERE id=?",
@@ -304,7 +345,15 @@ pub fn edit(c: &mut Connection, id: i64, path: &Path, v: &V, art_only: bool) -> 
     }
     Ok(())
 }
-pub fn diagnostics(c: &Connection) -> Result<V> {
+pub fn diagnostics(c: &Connection, refresh: bool) -> Result<V> {
+    static CACHE: Mutex<Option<(Instant, V)>> = Mutex::new(None);
+    let mut cached = CACHE.lock().unwrap();
+    if !refresh
+        && let Some((at, data)) = &*cached
+        && at.elapsed() < Duration::from_secs(600)
+    {
+        return Ok(data.clone());
+    }
     let output = scan::run(Command::new("ffmpeg").arg("-version"), 5)?;
     let version = String::from_utf8_lossy(&output);
     let (libs, items): (i64, i64) = c.query_row(
@@ -312,13 +361,14 @@ pub fn diagnostics(c: &Connection) -> Result<V> {
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let cache = fs::read_dir("/config/art")?
-        .flatten()
+    let cache = scan::art_files(Path::new("/config/art"))?
+        .iter()
         .filter(|f| f.path().extension().is_some_and(|x| x == "jpg"))
         .count();
-    Ok(
-        json!({"version":env!("CARGO_PKG_VERSION"),"ffmpeg":version.split_whitespace().nth(2),"arch":std::env::consts::ARCH,"os":std::env::consts::OS,"libs":libs,"items":items,"cache":cache}),
-    )
+    let mut result = json!({"version":env!("CARGO_PKG_VERSION"),"ffmpeg":version.split_whitespace().nth(2),"arch":std::env::consts::ARCH,"os":std::env::consts::OS,"libs":libs,"items":items,"cache":cache});
+    trickplay::probe(&mut result);
+    *cached = Some((Instant::now(), result.clone()));
+    Ok(result)
 }
 #[test]
 fn field_locks() -> Result<()> {
@@ -404,4 +454,32 @@ fn avatar_upload_limits() {
         avatar_bytes(&STANDARD.encode([255, 216, 255])).unwrap().1,
         "jpeg_pipe"
     );
+}
+
+#[test]
+fn series_protects_episode_locks_and_matches_edited_show() -> Result<()> {
+    let mut c = Connection::open_in_memory()?;
+    crate::init(&c)?;
+    c.execute_batch("INSERT INTO libs VALUES(1,'TV','tv','[]')")?;
+    for (id, edits) in [
+        (1, json!({"overview":"独立简介","locked":["overview"]})),
+        (2, json!({"genre":"自定义","locked":["genre"]})),
+        (3, json!({})),
+    ] {
+        c.execute("INSERT INTO media(id,lib,path,data,edits) VALUES(?,1,?,?,?)",params![id,id.to_string(),json!({"kind":"tv","show":id.to_string()}).to_string(),json!({"show":"改名","overview":edits["overview"],"genre":edits["genre"],"locked":edits["locked"]}).to_string()])?;
+    }
+    edit(
+        &mut c,
+        1,
+        Path::new(""),
+        &json!({"series":true,"title":"新名","genre":"科幻","overview":"独立简介","changedFields":["title","genre"],"lockedFields":["title","genre","overview"]}),
+        false,
+    )?;
+    let edits = api::rows(&mut c.prepare("SELECT edits FROM media ORDER BY id")?, [])?;
+    assert_eq!(edits[1]["genre"], "自定义");
+    assert_eq!(edits[1]["show"], "新名");
+    assert_eq!(edits[2]["genre"], "科幻");
+    assert!(edits[2]["overview"].is_null());
+    assert_eq!(edits[2]["locked"], json!(["title", "genre"]));
+    Ok(())
 }

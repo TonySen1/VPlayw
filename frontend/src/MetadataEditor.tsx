@@ -1,3 +1,4 @@
+import { useDialog } from "./useDialog";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   Camera,
@@ -68,7 +69,7 @@ function initialFrameSeconds(item: Media) {
   }
   return 0;
 }
-export function MetadataEditor({
+export default function MetadataEditor({
   item,
   series,
   save,
@@ -112,11 +113,17 @@ export function MetadataEditor({
     return x.kind === (tab === 2 ? "poster" : "bg") ? 4 : 5;
   }
   const [candidates, list] = useState<Candidate[]>([]);
+  const artTab = tab === 2 || tab === 3;
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
+    if (!artTab || loaded) return;
     let active = true;
     api<Candidate[]>("artworkCandidates", { id: item.id })
       .then((x) => {
-        if (active) list(x);
+        if (active) {
+          list(x);
+          setLoaded(true);
+        }
       })
       .catch((e) => {
         if (active) error(e.message);
@@ -124,7 +131,7 @@ export function MetadataEditor({
     return () => {
       active = false;
     };
-  }, [item.id]);
+  }, [item.id, artTab, loaded]);
   const kind: ArtKind = tab === 2 ? "cover" : "bg";
   const currentArt = art[kind];
   const canExtract = kind === "bg" && ["tv", "movie"].includes(item.kind);
@@ -134,10 +141,31 @@ export function MetadataEditor({
       : Math.max(0, Math.floor(item.duration * 10) / 10);
   const parsedSeconds = parseFrameTime(frameInput, item.duration);
   const sliderValue = parsedSeconds ?? 0;
-  const val = (k: Key) =>
-    values[k] ??
+  const initial = (k: Key) =>
     (k === "title" && batch ? item.show : undefined) ??
     (Array.isArray(item[k]) ? item[k].join("，") : String(item[k] ?? ""));
+  const val = (k: Key) => values[k] ?? initial(k);
+  const [discard, ask] = useState(false);
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (discard) keepEditing.current?.focus();
+  }, [discard]);
+  function dismiss() {
+    if (busy) return;
+    if (discard) {
+      ask(false);
+      return;
+    }
+    if (
+      (Object.keys(values) as Key[]).some((k) => val(k) !== initial(k)) ||
+      Object.values(art).some(Boolean) ||
+      locked.length !== (item.locked?.length ?? 0) ||
+      locked.some((k) => !item.locked?.includes(k))
+    )
+      ask(true);
+    else close();
+  }
+  const dialog = useDialog<HTMLFormElement>(dismiss);
   function field(k: Key) {
     const active = locked.includes(k),
       multi = ["overview", "cast", "tags"].includes(k);
@@ -152,9 +180,9 @@ export function MetadataEditor({
       },
     };
     return (
-      <div className="field" key={k}>
-        {names[k]}
-        <div>
+      <div className={multi ? "field long" : "field"} key={k}>
+        <div className="fieldLabel">
+          {names[k]}
           <button
             type="button"
             aria-label={"锁定" + names[k]}
@@ -165,17 +193,17 @@ export function MetadataEditor({
           >
             {active ? <Lock /> : <Unlock />}
           </button>
-          {multi ? (
-            <textarea {...props} />
-          ) : (
-            <input
-              {...props}
-              type={k === "age" ? "number" : "text"}
-              min="0"
-              max="18"
-            />
-          )}
         </div>
+        {multi ? (
+          <textarea {...props} />
+        ) : (
+          <input
+            {...props}
+            type={k === "age" ? "number" : "text"}
+            min="0"
+            max="18"
+          />
+        )}
       </div>
     );
   }
@@ -278,19 +306,28 @@ export function MetadataEditor({
   return (
     <div className="editorShade">
       <form
+        ref={dialog}
         role="dialog"
+        aria-modal="true"
         aria-label="编辑资料"
         className="editor"
         onSubmit={async (e) => {
           e.preventDefault();
           if (extracting) return;
           wait(true);
+          const changedFields = (Object.keys(values) as Key[]).filter(
+            (k) => val(k) !== initial(k),
+          );
           const payload: Record<string, unknown> = {
             id: item.id,
             series: batch,
-            locked,
+            lockedFields: locked,
+            changedFields,
           };
-          for (const key of new Set([...locked, ...Object.keys(values)])) {
+          for (const key of new Set([
+            ...changedFields,
+            ...locked.filter((k) => !item.locked?.includes(k)),
+          ])) {
             if (!(key in names)) continue;
             const value = val(key as Key);
             payload[key] =
@@ -320,7 +357,7 @@ export function MetadataEditor({
         <div className="editTitle">
           <Pencil size={19} />
           <strong>编辑 {batch ? item.show : item.title}</strong>
-          <button type="button" aria-label="关闭编辑器" onClick={close}>
+          <button type="button" aria-label="关闭编辑器" onClick={dismiss}>
             <X />
           </button>
         </div>
@@ -344,13 +381,15 @@ export function MetadataEditor({
         <section key={tab}>
           {tab < 2 ? (
             <>
-              {(Object.keys(names) as Key[])
-                .slice(tab ? 7 : 0, tab ? 10 : 7)
-                .map(field)}
               <small>
-                {tab ? "演员和标签用逗号或换行分隔。" : ""}
                 修改后自动锁定，解锁后刷新可覆盖。
+                {tab ? "演员和标签用逗号或换行分隔。" : ""}
               </small>
+              <div className="fieldGrid">
+                {(Object.keys(names) as Key[])
+                  .slice(tab ? 7 : 0, tab ? 10 : 7)
+                  .map(field)}
+              </div>
             </>
           ) : tab === 4 ? (
             <>
@@ -365,6 +404,7 @@ export function MetadataEditor({
               <p>{item.path}</p>
               <button
                 type="button"
+                className="secondary"
                 onClick={() => save("refresh", { id: item.id }, true)}
               >
                 刷新此条目元数据
@@ -397,7 +437,7 @@ export function MetadataEditor({
                   {canExtract && (
                     <div className="frameBox">
                       <div className="frameMeta">
-                        <label htmlFor={frameInputId}>从视频抽帧</label>
+                        <label htmlFor={frameInputId}>截取时间（秒）</label>
                         <span>
                           {parsedSeconds !== null
                             ? clock(parsedSeconds)
@@ -457,7 +497,10 @@ export function MetadataEditor({
                             setFrameInput(e.target.value);
                           }}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                            if (
+                              e.key === "Enter" &&
+                              !e.nativeEvent.isComposing
+                            ) {
                               e.preventDefault();
                               void extract();
                             }
@@ -536,7 +579,8 @@ export function MetadataEditor({
                   ) : (
                     kind === "cover" && (
                       <small className="artStatus">
-                        支持 JPG、PNG、WebP（不超过 10 MB），建议 2:3 竖版海报，或直接从下方目录选择。
+                        支持 JPG、PNG、WebP（不超过 10 MB），建议 2:3
+                        竖版海报，或直接从下方目录选择。
                       </small>
                     )
                   )}
@@ -544,7 +588,9 @@ export function MetadataEditor({
               </div>
               <div className="candidateSection">
                 <h3>本地目录检测到的图片</h3>
-                {!candidates.length && <small>未找到可用的目录图片</small>}
+                {loaded && !candidates.length && (
+                  <small>未找到可用的目录图片</small>
+                )}
                 <div className="candidates">
                   {[...candidates]
                     .sort((a, b) => priority(a) - priority(b))
@@ -587,23 +633,41 @@ export function MetadataEditor({
           )}
         </section>
         <footer>
-          {item.kind === "tv" && (
-            <label className="choice">
-              <input
-                type="checkbox"
-                checked={batch}
-                onChange={(e) => all(e.target.checked)}
-              />
-              应用到整部剧集
-            </label>
+          {discard ? (
+            <div role="alert" className="discard">
+              尚有未保存的修改。
+              <button
+                ref={keepEditing}
+                type="button"
+                onClick={() => ask(false)}
+              >
+                继续编辑
+              </button>
+              <button type="button" onClick={close}>
+                放弃修改
+              </button>
+            </div>
+          ) : (
+            <>
+              {item.kind === "tv" && (
+                <label className="choice">
+                  <input
+                    type="checkbox"
+                    checked={batch}
+                    onChange={(e) => all(e.target.checked)}
+                  />
+                  应用到整部剧集
+                </label>
+              )}
+              <div className="spacer" />
+              <button type="button" onClick={dismiss}>
+                取消
+              </button>
+              <button disabled={busy || extracting} className="gold">
+                保存修改
+              </button>
+            </>
           )}
-          <div className="spacer" />
-          <button type="button" onClick={close}>
-            取消
-          </button>
-          <button disabled={busy || extracting} className="gold">
-            保存修改
-          </button>
         </footer>
       </form>
     </div>

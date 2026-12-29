@@ -177,12 +177,13 @@ pub async fn image(
     State(app): State<App>,
     Param((id, index)): Param<(i64, usize)>,
     headers: HeaderMap,
+    uri: axum::http::Uri,
 ) -> Result<Response> {
-    let (file, m, key) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (file, m, roots, key) = tokio::task::spawn_blocking(move || -> Result<_> {
         let c = db()?;
         let u = api::auth(&app, &headers, &c)?;
-        let (file, m) = api::media(&c, &u, id)?;
-        Ok((file, m, trickplay::key(&c, id)?))
+        let (file, m, roots) = api::record(&c, &u, id)?;
+        Ok((file, m, roots, trickplay::key(&c, id)?))
     })
     .await??;
     let guard = LOCKS[(id as usize).wrapping_add(index) % LOCKS.len()]
@@ -195,6 +196,10 @@ pub async fn image(
         let permit = SLOTS.acquire().await.map_err(|_| denied())?;
         tokio::task::spawn_blocking(move || -> Result<_> {
             let _locks = (guard, permit);
+            let file = scan::safe_file(
+                Path::new(&file),
+                &serde_json::from_str::<Vec<String>>(&roots)?,
+            )?;
             let data = list(&file, &m, &key)?;
             let start = data
                 .list
@@ -210,7 +215,7 @@ pub async fn image(
     Ok((
         [
             ("content-type", "image/jpeg"),
-            ("cache-control", "private, no-store"),
+            ("cache-control", play::cache_control(&uri)),
         ],
         bytes,
     )

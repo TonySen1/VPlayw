@@ -1,5 +1,53 @@
 import type { Data } from "./model";
-import { sections } from "./SettingsPage";
+export const sections = [
+  {
+    title: "用户",
+    prefix: "user",
+    links: { account: "账号", family: "家庭成员", lists: "片单" },
+  },
+  {
+    title: "VPlayw Web",
+    prefix: "web",
+    links: { general: "常规", quality: "质量", player: "播放器" },
+  },
+  {
+    title: "状态",
+    prefix: "status",
+    links: { dashboard: "面板", warnings: "警告" },
+  },
+  {
+    title: "设置",
+    prefix: "server",
+    links: {
+      general: "常规",
+      agents: "元数据代理",
+      library: "资料库",
+      transcoder: "转码器",
+    },
+  },
+  {
+    title: "管理",
+    prefix: "manage",
+    links: {
+      libraries: "媒体库",
+      backup: "备份与恢复",
+      troubleshooting: "故障排除",
+    },
+  },
+].map(({ title, prefix, links }) => ({
+  title,
+  admin: prefix !== "user" && prefix !== "web",
+  links: Object.entries(links).map(([key, name]) => ({
+    name,
+    panel: title + " — " + name,
+    slug: prefix + "/" + key,
+    label:
+      key === "general" ? (prefix === "web" ? "Web 常规" : "服务器常规") : name,
+  })),
+}));
+export function settingsLinks(admin: boolean) {
+  return sections.filter((s) => admin || !s.admin).flatMap((s) => s.links);
+}
 export function resolve(hash: string, data: Data) {
   const home = {
     page: "home",
@@ -11,7 +59,7 @@ export function resolve(hash: string, data: Data) {
   };
   const [path, params] = hash.replace(/^#\//, "").split("?");
   const [kind, id, extra] = path.split("/");
-  if (extra !== undefined) return home;
+  if (kind !== "settings" && extra !== undefined) return home;
   const n = Number(id);
   if (
     (kind === "lib" && data.libs.some((l) => l.id === n)) ||
@@ -25,17 +73,16 @@ export function resolve(hash: string, data: Data) {
   }
   if (kind === "profile") return { ...home, panel: "profile" };
   if (kind === "settings") {
-    let key;
     try {
-      key = decodeURIComponent(id);
+      const key =
+        decodeURIComponent(path.slice("settings/".length)) || "web/general";
+      const link = settingsLinks(data.user.admin).find((x) =>
+        [x.panel, x.name, x.slug].includes(key),
+      );
+      if (link) return { ...home, panel: link.panel };
     } catch {
       return home;
     }
-    for (const [title, links] of sections.slice(0, data.user.admin ? 5 : 2))
-      for (const name of links) {
-        const panel = title + " — " + name;
-        if (key === panel || key === name) return { ...home, panel };
-      }
   }
   if (kind === "search") {
     const q = new URLSearchParams(params),
@@ -45,6 +92,12 @@ export function resolve(hash: string, data: Data) {
       return { ...home, query, scope };
   }
   return home;
+}
+export function settingsHash(panel: string) {
+  return (
+    "#/settings/" +
+    (settingsLinks(true).find((x) => x.panel === panel)?.slug ?? "web/general")
+  );
 }
 export function pageHash(page: string) {
   return "#/" + page.replace(/^(lib|list)(\d+)$/, "$1/$2");

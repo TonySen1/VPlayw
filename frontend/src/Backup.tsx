@@ -1,20 +1,24 @@
 import { useEffect, useState } from "react";
 import { api } from "./model";
 type Entry = { name: string; size: number; time: number };
-export function Backup() {
-  const [files, set] = useState<Entry[]>([]),
+export default function Backup() {
+  const [files, set] = useState<Entry[]>(),
     [art, include] = useState(false),
     [file, pick] = useState<File>(),
     [mode, choose] = useState("merge"),
     [pending, confirm] = useState(""),
     [busy, lock] = useState(false),
     [note, report] = useState("");
+  const full = file?.name.toLowerCase().endsWith(".db");
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     api<Entry[]>("backups")
       .then(set)
-      .catch((e) => report(e.message));
+      .catch((e) => report(e.message))
+      .finally(() => setLoading(false));
   }, []);
   async function run(action: string, name?: string) {
+    let reloading = false;
     lock(true);
     report("");
     confirm("");
@@ -27,9 +31,10 @@ export function Backup() {
         const result = await res.json();
         if (!res.ok) throw Error(result.error || "恢复失败");
         report("校验通过，已恢复。安全快照 " + result.snapshot);
+        reloading = true;
         setTimeout(() => location.reload(), 3000);
         return;
-      } else report(action === "delete" ? "已删除" : "已创建备份");
+      }
       set(
         await api<Entry[]>("backups", {
           action: action === "delete" ? "delete" : "create",
@@ -38,10 +43,11 @@ export function Backup() {
           art,
         }),
       );
+      report(action === "delete" ? "已删除" : "已创建备份");
     } catch (e) {
       report((e as Error).message);
     } finally {
-      lock(false);
+      if (!reloading) lock(false);
     }
   }
   function risk(key: string, label: string, act: () => void) {
@@ -60,7 +66,10 @@ export function Backup() {
     );
   }
   return (
-    <fieldset disabled={busy} style={{ border: 0, padding: 0, minWidth: 0 }}>
+    <fieldset
+      disabled={busy || loading}
+      style={{ border: 0, padding: 0, minWidth: 0 }}
+    >
       <h2>在线备份</h2>
       <p>
         完整备份包含用户凭据和数据库，请妥善保管。配置包只包含设置、库路径、片单和观看进度，适用于相同用户及媒体编号。
@@ -82,19 +91,32 @@ export function Backup() {
         <button onClick={() => run("config")}>创建 JSON 配置包</button>
       </div>
       <h2>上传恢复</h2>
-      <input
-        type="file"
-        accept=".db,.json"
-        onChange={(e) => {
-          pick(e.target.files?.[0]);
-          confirm("");
-          choose(
-            e.target.files?.[0]?.name.endsWith(".db") ? "replace" : "merge",
-          );
-        }}
-      />
+      <label className="backupFile">
+        <strong>选择备份文件</strong>
+        <span>{file?.name || "支持 .db 或 .json"}</span>
+        <input
+          className="visually-hidden"
+          type="file"
+          accept=".db,.json"
+          onChange={(e) => {
+            pick(e.target.files?.[0]);
+            confirm("");
+            choose(
+              e.target.files?.[0]?.name.toLowerCase().endsWith(".db")
+                ? "replace"
+                : "merge",
+            );
+          }}
+        />
+      </label>
+      {full && (
+        <p>
+          完整备份仅支持覆盖恢复。现有用户、设置和媒体记录将被替换，多余数据会被移除。
+        </p>
+      )}
       <div className="actions">
         <select
+          disabled={full}
           aria-label="导入方式"
           value={mode}
           onChange={(e) => {
@@ -107,11 +129,19 @@ export function Backup() {
         </select>
         {file && risk("restore", "恢复", () => run("restore"))}
       </div>
-      <p role="status">{busy ? "正在处理…" : note}</p>
+      <p role="status">{note || (busy ? "正在处理…" : "")}</p>
       <h2>历史备份</h2>
-      {!files.length && <small>暂无备份</small>}
-      {files.map((x) => (
-        <div className="actions" key={x.name}>
+      {loading ? (
+        <div role="status" className="skeleton">
+          正在获取备份…
+        </div>
+      ) : !files ? (
+        <small>未能获取备份列表</small>
+      ) : (
+        !files.length && <small>暂无备份</small>
+      )}
+      {files?.map((x) => (
+        <div className="backupRow" key={x.name}>
           <span title={x.name}>
             {x.name.startsWith("before")
               ? "恢复前快照"
@@ -129,17 +159,4 @@ export function Backup() {
       ))}
     </fieldset>
   );
-}
-export function CacheStats() {
-  const [stats, set] = useState<{ count: number; bytes: number }>();
-  useEffect(() => {
-    api<{ count: number; bytes: number }>("previewStats")
-      .then(set)
-      .catch(() => {});
-  }, []);
-  return stats ? (
-    <p>
-      预览缓存 · {stats.count} 部 · {(stats.bytes / 1048576).toFixed(1)} MB
-    </p>
-  ) : null;
 }

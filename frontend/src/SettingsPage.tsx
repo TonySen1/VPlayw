@@ -1,5 +1,5 @@
 import { Avatar, AvatarControls } from "./Profile";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Account, fields } from "./Panels";
 import {
   api,
@@ -10,56 +10,19 @@ import {
   streamQualities,
   type Data,
   type Save,
-  type Session,
   type Lib,
   type Group,
   type Prefs,
 } from "./model";
-import { Backup, CacheStats } from "./Backup";
-export const sections = [
-  ["用户", ["账号", "家庭成员", "片单"]],
-  ["VPlayw Web", ["常规", "质量", "播放器"]],
-  ["状态", ["面板", "警告"]],
-  ["设置", ["常规", "元数据代理", "资料库", "转码器"]],
-  ["管理", ["媒体库", "备份与恢复", "故障排除"]],
-] as const;
-export function SettingsNav({
-  data,
-  page,
-  go,
-}: {
-  data: Data;
-  page: string;
-  go: (s: string) => void;
-}) {
-  return (
-    <>
-      {sections.slice(0, data.user.admin ? 5 : 2).map(([title, links], i) => (
-        <div key={title}>
-          {i === 2 && <strong className="server">{data.settings.name}</strong>}
-          <h3>{i ? title : data.user.name}</h3>
-          {links.map((name) => {
-            const key = title + " — " + name;
-            return (
-              <button
-                className={key === page ? "active" : ""}
-                key={key}
-                onClick={() => go(key)}
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      ))}
-    </>
-  );
-}
+import { lazy, Suspense } from "react";
+import { CacheStats } from "./CacheStats";
+import { Loading } from "./Loading";
+import { useActivity } from "./hooks/useActivity";
+const Backup = lazy(() => import("./Backup"));
 type Props = {
   data: Data;
   save: Save;
   page: string;
-  sessions: Session[];
   prefs: Prefs;
   update: (x: Prefs) => void;
   library: (x?: Lib) => void;
@@ -83,7 +46,7 @@ const options: Record<string, Option[]> = {
   ],
   播放器: [
     ["speed", "播放倍速", "新播放会话使用此速度。", [0.75, 1, 1.25, 1.5, 2]],
-    ["volume", "默认音量", "范围为 0 到 100。"],
+    ["volume", "默认音量", ""],
     ["autoplay", "自动播放下一集", "每集结束后倒计时 5 秒。"],
     [
       "subtitleLanguage",
@@ -128,11 +91,10 @@ const options: Record<string, Option[]> = {
     ["timeout", "空闲回收（秒）", "允许 10 到 86400 秒。", undefined, true],
   ],
 };
-export function SettingsPage({
+export default function SettingsPage({
   data,
   save,
   page,
-  sessions,
   prefs,
   update,
   library,
@@ -140,7 +102,7 @@ export function SettingsPage({
   profile,
 }: Props) {
   const [advanced, toggle] = useState(false),
-    [diag, set] = useState<Record<string, string>>({}),
+    [diag, set] = useState<Record<string, string | number>>(),
     [note, notify] = useState("");
   const [section, name] = page.split(" — "),
     web = section === "VPlayw Web";
@@ -148,16 +110,32 @@ export function SettingsPage({
     ? prefs
     : data.settings;
   const controls = options[page] || options[name];
+  const [probing, setProbing] = useState(name === "故障排除");
+  const [probe, requestProbe] = useState(0);
+  const lastProbe = useRef(0);
   useEffect(() => {
     if (name !== "故障排除") return;
-    const refresh = () =>
-      api<Record<string, string>>("diagnostics")
-        .then(set)
-        .catch((e) => notify(e.message));
-    refresh();
-    const timer = setInterval(refresh, 30000);
-    return () => clearInterval(timer);
-  }, [name]);
+    const cancel = new AbortController();
+    setProbing(true);
+    const refresh = probe !== lastProbe.current;
+    lastProbe.current = probe;
+    api<Record<string, string | number>>(
+      "diagnostics",
+      { refresh },
+      false,
+      cancel.signal,
+    )
+      .then((x) => {
+        if (!cancel.signal.aborted) set(x);
+      })
+      .catch((e) => {
+        if (!cancel.signal.aborted) notify(e.message);
+      })
+      .finally(() => {
+        if (!cancel.signal.aborted) setProbing(false);
+      });
+    return () => cancel.abort();
+  }, [name, probe]);
   useEffect(() => {
     const t = setTimeout(() => notify(""), 3000);
     return () => clearTimeout(t);
@@ -165,11 +143,21 @@ export function SettingsPage({
   return (
     <div className="settingsPage">
       <h1>{page}</h1>
-      {name === "备份与恢复" && <Backup />}
+      {name === "备份与恢复" && (
+        <Suspense fallback={<Loading />}>
+          <Backup />
+        </Suspense>
+      )}
       {name === "资料库" && <CacheStats />}
       {controls?.some((o) => o[4]) && (
-        <button className="advanced" onClick={() => toggle(!advanced)}>
-          {advanced ? "隐藏" : "显示"}高级选项
+        <button
+          className="advanced"
+          role="switch"
+          aria-checked={advanced}
+          onClick={() => toggle(!advanced)}
+        >
+          <i />
+          显示高级选项
         </button>
       )}
       {web && name === "常规" && (
@@ -207,7 +195,7 @@ export function SettingsPage({
                   />
                   {label}
                 </span>
-                <small>{hint}</small>
+                {hint && <small>{hint}</small>}
               </label>
             ) : (
               <label key={key}>
@@ -251,7 +239,7 @@ export function SettingsPage({
                     defaultValue={String(config[key])}
                   />
                 )}
-                <small>{hint}</small>
+                {hint && <small>{hint}</small>}
               </label>
             ),
           )}
@@ -277,6 +265,7 @@ export function SettingsPage({
           </footer>
         </form>
       )}
+      {page === "设置 — 常规" && data.user.admin && <PlexSettings />}
       {name === "账号" && (
         <>
           <div className="profileCard">
@@ -345,61 +334,20 @@ export function SettingsPage({
       )}
       {name === "面板" && (
         <>
-          <h2>实时活动 · {sessions.length}</h2>
-          {!sessions.length && <p>暂无播放会话</p>}
-          {sessions.map((s) => (
-            <section className="sessionCard" key={s.sid}>
-              <img
-                className="sessionPoster"
-                src={cover(s)}
-                width={48}
-                height={72}
-                alt=""
-              />
-              <div className="sessionInfo">
-                <div className="sessionLine">
-                  <strong>{s.title}</strong>
-                  <span className="mode" data-mode={s.mode}>
-                    {s.mode}
-                    {s.encoder && " · " + s.encoder}
-                    {s.fallback && "（已回退）"}
-                  </span>
-                </div>
-                <p>
-                  {s.user} ·{" "}
-                  <span className="device" title={s.device}>
-                    {deviceName(s.device)}
-                  </span>
-                </p>
-                <progress
-                  value={s.pos || 0}
-                  max={s.duration || 1}
-                  aria-label="播放进度"
-                />
-                <div className="sessionLine">
-                  <small>
-                    {clock(s.pos || 0)} / {clock(s.duration || 0)} ·{" "}
-                    {(s.bitrate / 1e6).toFixed(2)} Mbps
-                  </small>
-                  <button
-                    className="secondary"
-                    onClick={() => save("stop", { sid: s.sid }, true)}
-                  >
-                    终止播放
-                  </button>
-                </div>
-              </div>
-            </section>
-          ))}
+          <ActivityPanel save={save} />
         </>
       )}
       {name === "警告" && (
         <>
           <p>
-            {data.scan?.running
-              ? "扫描中"
-              : "最近扫描 " + data.scan?.count + " 项"}{" "}
-            · {data.scan?.warnings.length} 条警告
+            {!data.scan?.running && !data.scan?.warnings.length
+              ? "扫描已空闲，未发现警告"
+              : [
+                  data.scan?.running
+                    ? "扫描中"
+                    : "最近扫描 " + data.scan?.count + " 项",
+                  (data.scan?.warnings.length ?? 0) + " 条警告",
+                ].join(" · ")}
           </p>
           <button className="secondary" onClick={() => save("scan")}>
             立即扫描
@@ -452,16 +400,40 @@ export function SettingsPage({
       )}
       {name === "故障排除" && (
         <>
-          <p>
-            {diag.gpu} · {diag.encoders}
-            <br />
-            VPlayw {diag.version} · {diag.os} / {diag.arch} · FFmpeg{" "}
-            {diag.ffmpeg}
-          </p>
-          <p>
-            媒体库 {diag.libs} · 条目 {diag.items} · 图片缓存 {diag.cache}
-          </p>
-          <small>
+          {probing ? (
+            <div className="diag skeleton" role="status">
+              正在检测系统环境…
+            </div>
+          ) : diag ? (
+            <dl className="diag">
+              {Object.entries({
+                version: "VPlayw",
+                os: "操作系统",
+                arch: "架构",
+                ffmpeg: "FFmpeg",
+                gpu: "图形设备",
+                encoders: "编码器",
+                libs: "媒体库",
+                items: "条目",
+                cache: "图片缓存（张）",
+              }).map(([key, label]) => (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>{diag[key] ?? "未知"}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p>无法获取检测结果，请重试。</p>
+          )}
+          <button
+            className="secondary"
+            disabled={probing}
+            onClick={() => requestProbe((n) => n + 1)}
+          >
+            {probing ? "正在检测…" : "重新检测"}
+          </button>
+          <small className="maintenanceHelp">
             扫描结束时自动清理超过一小时且无引用的图片。重建保留锁定字段和自定义图片。
           </small>
           <button className="secondary" onClick={() => save("rebuild")}>
@@ -471,5 +443,204 @@ export function SettingsPage({
       )}
       {note && <div className="toast">{note}</div>}
     </div>
+  );
+}
+
+function ActivityPanel({ save }: { save: Save }) {
+  const sessions = useActivity();
+  return (
+    <>
+      <h2>实时活动 · {sessions.length}</h2>
+      {!sessions.length && <p>暂无播放会话</p>}
+      {sessions.map((s) => (
+        <section className="sessionCard" key={s.sid}>
+          <img
+            className="sessionPoster"
+            src={cover(s)}
+            width={48}
+            height={72}
+            alt=""
+          />
+          <div className="sessionInfo">
+            <div className="sessionLine">
+              <strong>{s.title}</strong>
+              <span className="mode" data-mode={s.mode}>
+                {s.mode}
+                {s.encoder && " · " + s.encoder}
+                {s.fallback && "（已回退）"}
+              </span>
+            </div>
+            <p>
+              {s.user} ·{" "}
+              <span className="device" title={s.device}>
+                {deviceName(s.device)}
+              </span>
+            </p>
+            <progress
+              value={s.pos || 0}
+              max={s.duration || 1}
+              aria-label="播放进度"
+            />
+            <div className="sessionLine">
+              <small>
+                {clock(s.pos || 0)} / {clock(s.duration || 0)} ·{" "}
+                {(s.bitrate / 1e6).toFixed(2)} Mbps
+              </small>
+              <button
+                className="secondary"
+                onClick={() => save("stop", { sid: s.sid }, true)}
+              >
+                终止播放
+              </button>
+            </div>
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
+type PlexConfig = { enabled: boolean; includeVideo: boolean; token: string };
+
+function PlexSettings() {
+  const [config, setConfig] = useState<PlexConfig>();
+  const [busy, setBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    api<PlexConfig>("plexSettings", {}, false, controller.signal)
+      .then(setConfig)
+      .catch(() => {
+        if (!controller.signal.aborted) setMessage("读取失败，请刷新重试");
+      });
+    return () => controller.abort();
+  }, []);
+
+  async function update(patch: {
+    enabled?: boolean;
+    includeVideo?: boolean;
+    rotate?: boolean;
+  }) {
+    setBusy(true);
+    setMessage("");
+    try {
+      setConfig(await api<PlexConfig>("plexSettings", patch));
+      setConfirmReset(false);
+      setMessage(
+        patch.rotate ? "Token 已生成，请更新 Homepage 配置" : "设置已保存",
+      );
+    } catch {
+      setMessage("保存失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy(text: string) {
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(text);
+      else {
+        const field = document.createElement("textarea");
+        field.value = text;
+        document.body.append(field);
+        try {
+          field.select();
+          if (!document.execCommand("copy")) throw Error();
+        } finally {
+          field.remove();
+        }
+      }
+      setMessage("已复制");
+    } catch {
+      setMessage("复制失败，请手动选择配置中的文字复制");
+    }
+  }
+
+  const yaml = `- 媒体:
+    - VPlayw:
+        widget:
+          type: plex
+          url: "${location.origin}"
+          key: "${config?.token || "请先生成 Token"}"`;
+  return (
+    <section className="plexSettings">
+      <h2>Homepage / Plex 兼容接口</h2>
+      <small>
+        只读 Token 仅供 Homepage 查询播放会话数、媒体库名称和数量。请妥善保管。
+      </small>
+      {config ? (
+        <>
+          <label className="inlineSetting">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={config.enabled}
+              disabled={busy || !config.token}
+              onChange={(e) => update({ enabled: e.target.checked })}
+            />
+            启用兼容接口
+          </label>
+          <label className="inlineSetting">
+            <input
+              type="checkbox"
+              checked={config.includeVideo}
+              disabled={busy}
+              onChange={(e) => update({ includeVideo: e.target.checked })}
+            />
+            将普通视频库（video）计入 Movies 统计
+          </label>
+          <div className="actions">
+            {confirmReset ? (
+              <>
+                <span>重置将立即停用旧 Token。</span>
+                <button
+                  disabled={busy}
+                  onClick={() => update({ rotate: true })}
+                >
+                  确认重置
+                </button>
+                <button disabled={busy} onClick={() => setConfirmReset(false)}>
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                className="secondary"
+                disabled={busy}
+                onClick={() =>
+                  config.token
+                    ? setConfirmReset(true)
+                    : update({ rotate: true })
+                }
+              >
+                {config.token ? "重置" : "生成"}只读 Token
+              </button>
+            )}
+            {config.token && (
+              <button disabled={busy} onClick={() => copy(config.token)}>
+                复制 Token
+              </button>
+            )}
+          </div>
+          <strong>services.yaml</strong>
+          <textarea aria-label="services.yaml" readOnly rows={8} value={yaml} />
+          <small>
+            请确认 Homepage 能访问示例中的服务器地址。媒体库类型变更可能需等待
+            Homepage 缓存刷新。
+          </small>
+          <button
+            className="secondary"
+            disabled={busy || !config.token}
+            onClick={() => copy(yaml)}
+          >
+            复制配置
+          </button>
+        </>
+      ) : (
+        !message && <small>正在读取设置…</small>
+      )}
+      <small role="status">{message}</small>
+    </section>
   );
 }

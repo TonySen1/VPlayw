@@ -1,5 +1,9 @@
 services:
   vplayw:
+    build:
+      context: .
+      args:
+        HWACCEL_VARIANT: ${HWACCEL_VARIANT:-full}
     environment:
       HWACCEL: ${HWACCEL:-nvenc}
       NVIDIA_DRIVER_CAPABILITIES: compute,video,utility

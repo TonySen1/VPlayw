@@ -7,6 +7,7 @@ mod trickplay;
 use settings::Settings;
 mod api;
 mod play;
+mod plex;
 mod scan;
 
 use axum::{
@@ -27,6 +28,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
@@ -82,7 +84,18 @@ fn init(c: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS libs(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,kind TEXT,roots TEXT);
  CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY AUTOINCREMENT,lib INTEGER REFERENCES libs ON DELETE CASCADE,path TEXT,stamp TEXT,data TEXT,edits TEXT DEFAULT '{}',UNIQUE(lib,path));
  CREATE TABLE IF NOT EXISTS progress(user INTEGER REFERENCES users,media INTEGER REFERENCES media ON DELETE CASCADE,pos REAL,watched INTEGER,updated INTEGER,PRIMARY KEY(user,media));
+ CREATE TABLE IF NOT EXISTS scan_counts(lib INTEGER PRIMARY KEY REFERENCES libs ON DELETE CASCADE, total INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS missing(media INTEGER PRIMARY KEY REFERENCES media ON DELETE CASCADE);
+ CREATE TABLE IF NOT EXISTS catalog_state(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
+ INSERT OR IGNORE INTO catalog_state VALUES(1,0);
+ CREATE INDEX IF NOT EXISTS by_media ON progress(media);
  CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY AUTOINCREMENT,user INTEGER REFERENCES users,name TEXT,kind TEXT,items TEXT);")?;
+    c.execute_batch("CREATE INDEX IF NOT EXISTS by_owner ON lists(user)")?;
+    for table in ["media", "libs"] {
+        for op in ["INSERT", "UPDATE", "DELETE"] {
+            c.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS revision_{table}_{op} AFTER {op} ON {table} BEGIN UPDATE catalog_state SET revision=revision+1 WHERE id=1; END;"))?;
+        }
+    }
     if !c.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='avatar')",
         [],
@@ -105,19 +118,30 @@ fn setting(c: &Connection, k: &str) -> Result<String> {
 }
 struct Server {
     key: String,
-    sessions: Mutex<HashMap<String, play::Session>>,
+    sessions: Mutex<HashMap<String, Arc<play::Slot>>>,
     attempts: Mutex<HashMap<String, (Instant, u32)>>,
     scan: Mutex<scan::Status>,
-    trigger: std::sync::mpsc::SyncSender<i64>,
+    trigger: scan::Queue,
 }
 async fn health() -> Json<V> {
     Json(json!({"ok":true}))
 }
 async fn status(State(app): State<App>, h: HeaderMap) -> Result<Json<V>> {
-    let c = db()?;
-    let setup: bool = c.query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))?;
-    let authenticated = !setup && api::auth(&app, &h, &c).is_ok();
-    Ok(Json(json!({"setup":setup,"authenticated":authenticated})))
+    tokio::task::spawn_blocking(move || {
+        let c = db()?;
+        let setup: bool =
+            c.query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))?;
+        let authenticated = !setup && api::auth(&app, &h, &c).is_ok();
+        Ok(Json(json!({"setup":setup,"authenticated":authenticated})))
+    })
+    .await?
+}
+async fn no_store(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .entry("cache-control")
+        .or_insert("no-store".parse().unwrap());
+    response
 }
 async fn action(
     State(app): State<App>,
@@ -147,18 +171,19 @@ async fn main() -> Result<()> {
     let c = db()?;
     init(&c)?;
     browse::init(&c)?;
-    let (trigger, rx) = std::sync::mpsc::sync_channel(16);
+    let populated = c.prepare("SELECT 1 FROM media LIMIT 1")?.exists([])?;
     let app = Arc::new(Server {
         key: setting(&c, "secret")?,
         sessions: Mutex::default(),
         attempts: Mutex::default(),
         scan: Mutex::default(),
-        trigger,
+        trigger: Default::default(),
     });
     drop(c);
-    scan::start(app.clone(), rx);
+    let workers = scan::start(app.clone(), populated);
     play::reaper(app.clone());
     let router = Router::new()
+        .merge(plex::routes(db))
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route(
@@ -177,7 +202,16 @@ async fn main() -> Result<()> {
         .route("/asset/{id}/local/{idx}", get(play::local))
         .route("/asset/{id}/{name}", get(play::asset))
         .route("/stream/{sid}/{name}", get(play::stream))
-        .fallback_service(ServeDir::new("dist"))
+        .layer(axum::middleware::map_response(no_store))
+        .fallback_service(tower::util::MapResponse::new(
+            ServeDir::new("dist").precompressed_gzip(),
+            |mut response: axum::http::Response<_>| {
+                response
+                    .headers_mut()
+                    .append("vary", "Accept-Encoding".parse().unwrap());
+                response
+            },
+        ))
         .with_state(app.clone());
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8096").await?;
     axum::serve(listener, router)
@@ -191,8 +225,25 @@ async fn main() -> Result<()> {
             }
             #[cfg(not(unix))]
             let _ = tokio::signal::ctrl_c().await;
-            app.sessions.lock().unwrap().clear();
+            app.trigger.shutdown();
+            // clear detaches slots before Drop schedules kill/wait on the blocking pool.
+            play::clear(&app, None);
         })
         .await?;
+    // Network filesystems may block inside a syscall. Bound the wait without
+    // holding either the scan state or the session registry.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for worker in workers {
+        while !worker.is_finished() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if worker.is_finished() {
+            if worker.join().is_err() {
+                eprintln!("后台线程异常退出");
+            }
+        } else {
+            eprintln!("等待扫描或监听退出超时");
+        }
+    }
     Ok(())
 }
