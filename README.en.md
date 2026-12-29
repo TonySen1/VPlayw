@@ -19,12 +19,22 @@ Lightweight single-container self-hosted media server (Rust + React + FFmpeg + S
 
 ## Key Features
 
-- **Multi-Type Media Libraries**: Supports Movies, TV Shows, Music, and Photos. Automatically parses filenames, local `.nfo` metadata, and local artwork (`poster`, `folder`, `backdrop`, `fanart`, `landscape`, and `metadata` thumbnails), with optional TMDB v3 scraping, field locking, custom poster/backdrop uploads, and video frame extraction.
-- **High-Performance Streaming Engine**: Supports HTTP Range **Direct Play**, lossless video **Direct Stream** (remuxing H.264 video with audio transcoding), and Event **HLS** real-time transcoding, with NVIDIA NVENC, Intel QSV, and VAAPI hardware acceleration plus automatic software fallback.
-- **Complete Subtitle & Playback Experience**: Supports embedded text subtitles, external subtitles in the movie folder or `Subs/` subdirectory, PGS bitmap subtitle burn-in, temporary local `.srt`/`.vtt` loading in the player, font size & timing offset adjustment, preferred language auto-selection, seek-bar video preview thumbnails (Trickplay), playback speed, persistent volume, and next-episode autoplay.
-- **Built for Large Libraries**: Server-side pagination, filtering, and aggregation backed by SQLite indexes, debounced instant search dropdown, and a virtual-scrolling poster grid; includes resolution/year filters, multi-select bulk actions, collections & playlists, resume tracking, and URL hash routing.
-- **Family Sharing & Management**: Argon2 + HttpOnly Cookie authentication, multi-user 4-digit PIN switching, parental age ratings, custom user avatars, and a live activity dashboard with session termination.
-- **Online Backup & Restore**: Built-in SQLite Online Backup (optionally bundling custom avatars and artwork), lightweight JSON config export with merge/overwrite import, integrity verification, and automatic pre-restore safety snapshots.
+| Area | Highlights |
+| --- | --- |
+| **Multi-Type Libraries** | Movies, TV Shows, Music & Photos; local NFO/artwork detection, TMDB v3 scraping, field locks & empty-mount protection |
+| **Streaming & Transcoding** | Direct Play, lossless Direct Stream (H.264 & HEVC), HLS transcoding; NVENC / QSV / VAAPI hardware accel & HDR tone mapping |
+| **Player & Subtitles** | Embedded & external subtitles (SRT / VTT / SMI / PGS), chapter selector bar, Trickplay previews, persistent prefs & autoplay |
+| **Large-Library Scale** | SQLite-indexed pagination, instant search, deduplicated multi-tag filters, virtual-scrolling grid, collections & playlists |
+| **Family & Operations** | Multi-user 4-digit PIN switching, parental ratings, live activity panel, online backup/restore & Homepage `plex` widget API |
+
+<details>
+<summary>Show full technical details</summary>
+
+- **Metadata & Artwork**: Parses filenames, local `.nfo`, and artwork (`poster`, `folder`, `backdrop`, `fanart`, `landscape`, `metadata`), with manual editing, field locking, custom uploads, and video frame extraction; pauses auto-deletion on empty mounts.
+- **Subtitles & Controls**: Supports sibling external subtitles and `Subs/` folders, PGS burn-in, ad-hoc local `.srt`/`.vtt` loading, font size/offset tuning, per-item & per-series subtitle memory, and keyboard shortcuts.
+- **Security & Backup**: Argon2 + HttpOnly Cookie auth, read-only Homepage token isolation, SQLite Online Backup (optional custom avatars/art), JSON config import/export, and pre-restore safety snapshots.
+
+</details>
 
 ## Quick Start (Docker / GHCR & Docker Hub)
 
@@ -32,25 +42,25 @@ Prebuilt multi-arch images support both `linux/amd64` and `linux/arm64`. See the
 
 ```text
 # GHCR (Recommended)
-ghcr.io/tonysen1/vplayw:0.1.4
+ghcr.io/tonysen1/vplayw:0.1.5
 ghcr.io/tonysen1/vplayw:latest
 
 # Docker Hub
-notfazess/vplayw:0.1.4
+notfazess/vplayw:0.1.5
 notfazess/vplayw:latest
 ```
 
 Requires Docker and Docker Compose v2.
 
-1. Create a dedicated deployment directory and download [docker-compose.yml (v0.1.2)](https://raw.githubusercontent.com/TonySen1/VPlayw/v0.1.2/docker-compose.yml), saving it as `docker-compose.yml`. If you have already downloaded the full source tree, you can instead use the repository root.
+1. Create a dedicated deployment directory and download [docker-compose.yml (v0.1.5)](https://raw.githubusercontent.com/TonySen1/VPlayw/v0.1.5/docker-compose.yml), saving it as `docker-compose.yml`. If you have already downloaded the full source tree, you can instead use the repository root.
 2. Create a `.env` file next to the Compose file to pin the image version and set an existing media directory:
 
    ```dotenv
-   VPLAYW_IMAGE=ghcr.io/tonysen1/vplayw:0.1.2
+   VPLAYW_IMAGE=ghcr.io/tonysen1/vplayw:0.1.5
    VPLAYW_MEDIA=/path/to/media
    ```
 
-   On Windows, use a path such as `D:/Media`. To use Docker Hub, set the image to `notfazess/vplayw:0.1.2`.
+   On Windows, use a path such as `D:/Media`. To use Docker Hub, set the image to `notfazess/vplayw:0.1.5`.
 3. Run the following command in that directory (uses the prebuilt image, so a source checkout or local build is not needed):
 
    ```sh
@@ -101,6 +111,20 @@ Open the top-right wrench icon and navigate to **Manage → Backup & Restore**:
 - **Online Backup**: Create and download consistent SQLite snapshots via the Online Backup API without stopping the server.
 - **Config Bundle**: Export settings, library paths, collections/playlists, and watch progress as JSON, with merge or overwrite import.
 - **Safe Rollback**: Uploaded backups are integrity-checked before restore, and an automatic safety snapshot is saved to `/config/backups/` beforehand.
+
+## Homepage Integration
+
+VPlayw exposes read-only XML endpoints compatible with the official [Homepage `plex` widget](https://gethomepage.dev/widgets/services/plex/). Enable it and generate a read-only token under **Settings → Server General → Homepage / Plex Compatible API**, then add to `services.yaml`:
+
+```yaml
+- VPlayw:
+    href: http://your-host:8096
+    widget:
+      type: plex
+      url: http://your-host:8096
+      key: <read-only token>
+      fields: ["streams", "movies", "tv", "albums"]
+```
 
 ## License
 

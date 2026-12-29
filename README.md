@@ -19,12 +19,22 @@
 
 ## 核心功能
 
-- **多类型媒体库**：支持电影、剧集、音乐与照片四类媒体库；自动识别中英文命名、本地 NFO、海报/背景（`poster`、`folder`、`backdrop`、`fanart`、`landscape` 及 `metadata` 缩略图），可选接入 TMDB v3 API 在线刮削，支持手动编辑资料、字段锁定、上传自定义海报/背景与视频重抽帧。
-- **高性能流媒体引擎**：支持 HTTP Range **Direct Play** 直接播放、H.264 视频流无损 **Direct Stream**（仅转码音频）及 Event 模式 **HLS** 实时转码；支持 NVIDIA NVENC、Intel QSV、VAAPI 硬件加速与异常自动回退软件编码。
-- **完整字幕与播放体验**：支持内嵌文本字幕、同目录异名外挂字幕与 `Subs/` 子目录、PGS 图形字幕转码烧录、播放器临时加载本地 `.srt/.vtt`、字幕字号与时间偏移微调、首选语言自动开启、进度条关键帧缩略图预览（Trickplay）、倍速、音量持久化及自动连播下一集。
-- **万级片库流畅体验**：服务端分页筛选聚合、SQLite 索引、防抖即时搜索联想与前端虚拟滚动海报墙；支持分辨率/年份多维筛选、多选批量操作、合集与播放列表、断点续播与 URL Hash 路由。
-- **家庭共享与管理**：Argon2 + HttpOnly Cookie 鉴权、多用户 4 位 PIN 切换、年龄分级控制、个人头像上传、实时活动面板监控与会话终止。
-- **在线备份与恢复**：内置 SQLite Online Backup 不停机热备（可选打包自定义头像与海报）、轻量 JSON 配置导出及合并/覆盖导入，恢复前自动校验完整性并保留安全快照。
+| 模块 | 亮点 |
+| --- | --- |
+| **多类型媒体库** | 支持电影、剧集、音乐与照片；本地 NFO / 封面自动识别、TMDB 刮削、字段锁定与空挂载防误删 |
+| **流媒体与转码** | Direct Play / 无损直传（H.264 & HEVC）/ HLS 实时转码；NVENC / QSV / VAAPI 硬件加速与 HDR 色调映射 |
+| **播放与字幕** | 内嵌与外挂字幕（SRT / VTT / SMI / PGS）、章节预览栏、Trickplay 进度条缩略图、偏好持久化与自动连播 |
+| **万级片库体验** | SQLite 索引分页、防抖即时搜索、去重多维筛选、虚拟滚动海报墙、合集与播放列表 |
+| **家庭共享与运维** | 多用户 4 位 PIN 切换、年龄分级、实时活动监控、在线热备恢复、原生兼容 Homepage `plex` 卡片 |
+
+<details>
+<summary>展开查看完整技术细节</summary>
+
+- **刮削与海报**：自动识别中英文命名、本地 NFO 与多种封面命名（`poster` / `folder` / `backdrop` / `fanart` / `landscape` / `metadata`），支持手动编辑资料、字段锁定、上传自定义海报/背景与视频抽帧；空挂载或异常大比例缺失时自动暂停清理。
+- **字幕与操控**：支持同目录异名字幕与 `Subs/` 子目录、PGS 图形字幕烧录、播放器临时加载本地 `.srt` / `.vtt`、字号与时间偏移微调、单集/整剧字幕记忆与键盘快捷键。
+- **安全与备份**：Argon2 + HttpOnly Cookie 鉴权、独立只读 Homepage Token；内置 SQLite Online Backup 不停机热备（可选打包自定义头像与海报）、JSON 配置导入导出与恢复前自动快照。
+
+</details>
 
 ## 快速部署（Docker / GHCR & Docker Hub）
 
@@ -32,25 +42,25 @@
 
 ```text
 # GHCR（推荐）
-ghcr.io/tonysen1/vplayw:0.1.4
+ghcr.io/tonysen1/vplayw:0.1.5
 ghcr.io/tonysen1/vplayw:latest
 
 # Docker Hub
-notfazess/vplayw:0.1.4
+notfazess/vplayw:0.1.5
 notfazess/vplayw:latest
 ```
 
 需要 Docker 与 Docker Compose v2。
 
-1. 创建独立的部署目录，下载 [docker-compose.yml（v0.1.2）](https://raw.githubusercontent.com/TonySen1/VPlayw/v0.1.2/docker-compose.yml)，保存为 `docker-compose.yml`。如果已下载完整项目源码，也可在项目根目录操作。
+1. 创建独立的部署目录，下载 [docker-compose.yml（v0.1.5）](https://raw.githubusercontent.com/TonySen1/VPlayw/v0.1.5/docker-compose.yml)，保存为 `docker-compose.yml`。如果已下载完整项目源码，也可在项目根目录操作。
 2. 在 Compose 文件旁创建 `.env`，固定镜像版本并填写实际存在的媒体目录：
 
    ```dotenv
-   VPLAYW_IMAGE=ghcr.io/tonysen1/vplayw:0.1.2
+   VPLAYW_IMAGE=ghcr.io/tonysen1/vplayw:0.1.5
    VPLAYW_MEDIA=/path/to/media
    ```
 
-   Windows 可将媒体目录改为 `D:/Media`；如需使用 Docker Hub，将镜像改为 `notfazess/vplayw:0.1.2`。
+   Windows 可将媒体目录改为 `D:/Media`；如需使用 Docker Hub，将镜像改为 `notfazess/vplayw:0.1.5`。
 3. 在该目录中运行（直接使用预构建镜像，无需下载源码或本地构建）：
 
    ```sh
@@ -109,6 +119,20 @@ HWACCEL_VARIANT=nvidia VPLAYW_IMAGE=vplayw:nvidia docker compose -f docker-compo
 - **在线热备**：基于 SQLite Online Backup API 一键生成一致性数据库备份并下载。
 - **配置包**：导出设置、媒体库路径、片单与观看进度（JSON），支持合并或覆盖导入。
 - **安全回滚**：上传恢复前自动执行数据库完整性校验，并在 `/config/backups/` 保存恢复前安全快照。
+
+## Homepage 仪表盘集成
+
+VPlayw 内置兼容 [Homepage](https://gethomepage.dev/widgets/services/plex/) 官方 `plex` 卡片的只读 XML 接口。在 **「设置 → 服务器常规 → Homepage / Plex 兼容接口」** 生成只读 Token 并开启开关后，直接加入 `services.yaml` 即可展示活动流、电影、剧集与专辑统计：
+
+```yaml
+- VPlayw:
+    href: http://your-host:8096
+    widget:
+      type: plex
+      url: http://your-host:8096
+      key: <只读 Token>
+      fields: ["streams", "movies", "tv", "albums"]
+```
 
 ## 开源协议
 
