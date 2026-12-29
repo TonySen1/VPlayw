@@ -46,14 +46,37 @@ export function Timeline({
     },
     [],
   );
+  // The thumb center travels from one radius inside each end of the range.
+  const inset = 9;
+  function syncSlider(input: HTMLInputElement) {
+    const value = input.valueAsNumber;
+    tick(value);
+    if (dragging.current) {
+      const width = input.getBoundingClientRect().width - 2 * inset;
+      hover({ left: inset + (value / Number(input.max)) * width, time: value });
+    }
+  }
   function hint(e: PointerEvent<HTMLInputElement>) {
+    if (dragging.current) return;
     const input = e.currentTarget,
       clientX = e.clientX;
     cancelAnimationFrame(pointer.current);
     pointer.current = requestAnimationFrame(() => {
       const rect = input.getBoundingClientRect();
-      const left = Math.max(0, Math.min(rect.width, clientX - rect.left));
-      hover({ left, time: (left / rect.width) * m.duration });
+      const width = Math.max(1, rect.width - 2 * inset);
+      const offset = Math.max(0, Math.min(width, clientX - rect.left - inset));
+      // Match the range's default one-second step.
+      const value = input.valueAsNumber;
+      const thumb = (value / Number(input.max)) * width;
+      // Pressing the thumb itself starts a drag without seeking.
+      const onThumb = Math.abs(clientX - rect.left - inset - thumb) < inset;
+      const time = onThumb
+        ? value
+        : Math.min(
+            Math.floor(m.duration),
+            Math.round((offset / width) * m.duration),
+          );
+      hover({ left: inset + offset, time });
     });
   }
   function clear() {
@@ -148,10 +171,11 @@ export function Timeline({
           value={time}
           min={0}
           max={m.duration || 1}
-          onChange={(e) => tick(+e.target.value)}
+          onChange={(e) => syncSlider(e.currentTarget)}
           onPointerDown={(e) => {
             dragging.current = true;
-            hint(e);
+            cancelAnimationFrame(pointer.current);
+            syncSlider(e.currentTarget);
             e.currentTarget.setPointerCapture(e.pointerId);
           }}
           onPointerCancel={() => {

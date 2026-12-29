@@ -30,11 +30,25 @@ pub struct Status {
     warnings: Vec<String>,
     count: usize,
 }
+fn ignored(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    ["@eaDir", "#recycle", ".Recycle.Bin", ".DS_Store"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+        || name
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case(".Trash"))
+}
+
+fn ignored_path(path: &Path) -> bool {
+    path.iter().any(ignored)
+}
+
 pub fn root(p: &Path) -> Result<PathBuf> {
     let p = p
         .canonicalize()
         .map_err(|_| bad("无法读取目录，请检查 /media 挂载"))?;
-    if !p.is_dir() || !p.starts_with("/media") {
+    if ignored_path(&p) || !p.is_dir() || !p.starts_with("/media") {
         return Err(denied());
     }
     Ok(p)

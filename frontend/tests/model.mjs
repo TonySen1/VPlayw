@@ -116,16 +116,18 @@ test("direct playback requires a compatible container, audio and display", () =>
   };
   const yes = () => true;
   const no = () => false;
-  assert.equal(canDirect(movie, no, yes), true);
-  assert.equal(canDirect(movie, no, no), false);
-  assert.equal(canDirect({ ...movie, ext: "mkv" }, yes, yes), false);
+  assert.equal(canDirect(movie, defaults.hdrDirect, no, yes), true);
+  assert.equal(canDirect(movie, false, no, no), false);
+  assert.equal(canDirect({ ...movie, ext: "mkv" }, false, yes, yes), false);
   assert.equal(
-    canDirect({ ...movie, audio: [{ codec: "eac3" }] }, yes, yes),
+    canDirect({ ...movie, audio: [{ codec: "eac3" }] }, false, yes, yes),
     false,
   );
   const hdr = { ...movie, codec: "hevc", hdr: true };
-  assert.equal(canDirect(hdr, no, yes), false);
-  assert.equal(canDirect(hdr, yes, yes), true);
+  assert.equal(canDirect(hdr, defaults.hdrDirect, no, yes), false);
+  assert.equal(canDirect(hdr, true, no, no), false);
+  assert.equal(canDirect(hdr, true, no, yes), true);
+  assert.equal(canDirect(hdr, defaults.hdrDirect, yes, yes), true);
 });
 test("direct option stays visible only for compatible or already direct playback", () => {
   assert.deepEqual(playerQualities("original", false), streamQualities);
@@ -311,6 +313,15 @@ const movie = {
   ],
 };
 
+test("HDR direct defaults off for existing profiles and persists opt-in", (t) => {
+  const storage = mockStorage(t);
+  storage.set("vp.web", '{"quality":"original"}');
+  assert.equal(defaults.hdrDirect, false);
+  assert.equal(preferences().hdrDirect, false);
+  savePreferences({ ...preferences(), hdrDirect: true });
+  assert.equal(preferences().hdrDirect, true);
+});
+
 test("quality, speed and size persist while incompatible direct fallback stays temporary", (t) => {
   const storage = mockStorage(t);
   for (const quality of ["auto", "direct", ...streamQualities]) {
@@ -322,7 +333,7 @@ test("quality, speed and size persist while incompatible direct fallback stays t
   savePreferences({ ...defaults, quality: "direct" });
   for (const item of [movie, { ...movie, ext: "mp4", hdr: true }])
     assert.equal(
-      initialQuality(item, preferences().quality, "1440p", -1),
+      initialQuality(item, preferences().quality, "1440p", -1, false),
       "1440p",
     );
   assert.equal(preferences().quality, "direct");

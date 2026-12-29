@@ -40,13 +40,19 @@ fn check_encoder(sid: &str, s: &mut Session) {
         }
     };
     s.child = None;
-    if let Some(mut retry) = s.fallback.take()
-        && !status.success()
-    {
-        eprintln!(
-            "FFmpeg {} exited {status}, retrying with software",
-            s.info["mode"]
-        );
+    let detail = s
+        .stderr
+        .take()
+        .and_then(|task| task.join().ok())
+        .unwrap_or_default();
+    let retry = s.fallback.take();
+    if status.success() {
+        return;
+    }
+    let message = format!("FFmpeg {} exited {status}: {detail}", s.info["encoder"]);
+    eprintln!("{message}");
+    if let Some(mut retry) = retry {
+        s.info["fallbackReason"] = json!(message);
         // A failed remux may be the first time this legacy item needs decoding.
         let _ = scan::ensure_color(&retry.path, &mut retry.media);
         if let Err(e) = transcode(
@@ -58,7 +64,10 @@ fn check_encoder(sid: &str, s: &mut Session) {
             &retry.config,
         ) {
             eprintln!("Software retry failed: {}", e.1);
+            s.info["error"] = json!(e.1);
         }
+    } else {
+        s.info["error"] = json!(message);
     }
 }
 pub fn clear(app: &Server, user: Option<i64>) {
@@ -126,6 +135,7 @@ pub fn open(app: &Server, c: &Connection, u: &User, v: &V, h: &HeaderMap) -> Res
         last: Instant::now(),
         dir: None,
         child: None,
+        stderr: None,
         fallback: None,
         active: Arc::new(AtomicBool::new(true)),
         produced: Arc::default(),

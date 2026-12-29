@@ -23,16 +23,22 @@ RUN npm run build
 FROM debian:bookworm-slim AS tools
 ARG HWACCEL_VARIANT=full
 RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
     case "$HWACCEL_VARIANT" in \
         standard|nvidia) drivers="" ;; \
         intel|full) drivers="mesa-va-drivers"; \
-            if [ "$(dpkg --print-architecture)" = amd64 ]; then \
-                drivers="$drivers intel-media-va-driver i965-va-driver"; \
+            if [ "$arch" = amd64 ]; then \
+                sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; \
+                drivers="$drivers intel-media-va-driver-non-free i965-va-driver intel-opencl-icd"; \
             fi ;; \
         *) echo "Unsupported HWACCEL_VARIANT: $HWACCEL_VARIANT" >&2; exit 1 ;; \
     esac; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ffmpeg curl ca-certificates tini $drivers; \
+    apt-get install -y --no-install-recommends curl ca-certificates tini $drivers; \
+    curl -fLsS --retry 3 -o /tmp/jellyfin-ffmpeg7.deb "https://repo.jellyfin.org/files/ffmpeg/debian/7.x/7.1.4-3/${arch}/jellyfin-ffmpeg7_7.1.4-3-bookworm_${arch}.deb"; \
+    apt-get install -y --no-install-recommends /tmp/jellyfin-ffmpeg7.deb; \
+    ln -s /usr/lib/jellyfin-ffmpeg/ffmpeg /usr/lib/jellyfin-ffmpeg/ffprobe /usr/local/bin/; \
+    rm -f /tmp/jellyfin-ffmpeg7.deb; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /usr/share/man/* /usr/share/info/*; \
     find /usr/share/doc -type f ! -name copyright -delete

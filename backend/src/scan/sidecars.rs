@@ -87,6 +87,9 @@ impl DirectoryIndex {
         let mut index = Self::default();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
+            if ignored(&entry.file_name()) {
+                continue;
+            }
             let t = entry.file_type()?;
             if t.is_dir() {
                 let child = entry.path();
@@ -303,4 +306,27 @@ fn local_art_order() {
     ] {
         assert!(classify(name, "sample", 1, 0, false).is_none())
     }
+}
+
+#[test]
+fn skip_system_entries() -> std::io::Result<()> {
+    let dir = std::env::temp_dir().join(uid());
+    fs::create_dir_all(dir.join("Movies"))?;
+    for name in [
+        "@eaDir",
+        "#recycle",
+        ".Recycle.Bin",
+        ".Trash",
+        ".Trash-1000",
+    ] {
+        fs::create_dir(dir.join(name))?;
+        assert!(ignored_path(&dir.join(name).join("film.mp4")));
+    }
+    fs::write(dir.join(".DS_Store"), [])?;
+    fs::write(dir.join("film.mp4"), [])?;
+    let index = DirectoryIndex::load(&dir)?;
+    fs::remove_dir_all(&dir)?;
+    assert_eq!(index.dirs, [dir.join("Movies")]);
+    assert_eq!(index.files, [dir.join("film.mp4")]);
+    Ok(())
 }

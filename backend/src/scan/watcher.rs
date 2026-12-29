@@ -74,20 +74,53 @@ fn watcher(app: App) -> Result<Option<notify::RecommendedWatcher>> {
     if !Settings::read(&c)?.watch {
         return Ok(None);
     }
+    let events = app.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if event.is_ok_and(|e| !e.kind.is_access()) {
-            app.trigger.request(0);
+        let Ok(e) = event else { return };
+        if !e.kind.is_access() && (e.paths.is_empty() || e.paths.iter().any(|p| !ignored_path(p))) {
+            // Non-recursive watches need to follow new and moved directory trees.
+            if (e.kind.is_create()
+                || matches!(
+                    e.kind,
+                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                ))
+                && e.paths.iter().any(|p| !ignored_path(p) && p.is_dir())
+            {
+                events.trigger.reconfigure();
+            }
+            events.trigger.request(0);
         }
     })
     .map_err(|_| bad("无法启动文件监听"))?;
     let mut paths = HashSet::new();
     for lib in api::libraries(&c)? {
         for folder in serde_json::from_value::<Vec<String>>(lib["roots"].clone())? {
-            if let Ok(path) = root(Path::new(&folder))
-                && paths.insert(path.clone())
-                && let Err(e) = watcher.watch(&path, RecursiveMode::Recursive)
-            {
-                eprintln!("{e}")
+            let Ok(path) = root(Path::new(&folder)) else {
+                continue;
+            };
+            let mut pending = vec![path];
+            while let Some(path) = pending.pop() {
+                if app.trigger.stopped() {
+                    return Ok(None);
+                }
+                if !paths.insert(path.clone()) {
+                    continue;
+                }
+                if let Err(e) = watcher.watch(&path, RecursiveMode::NonRecursive) {
+                    eprintln!("监听 {} 失败: {e}", path.display());
+                    if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) {
+                        return Ok(Some(watcher));
+                    }
+                }
+                if let Ok(entries) = fs::read_dir(path) {
+                    for child in entries.flatten() {
+                        if !ignored(&child.file_name())
+                            && child.file_type().is_ok_and(|t| t.is_dir())
+                        {
+                            pending.push(child.path());
+                        }
+                    }
+                }
             }
         }
     }

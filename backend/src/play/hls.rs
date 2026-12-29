@@ -188,6 +188,197 @@ fn hdr_display_and_quality() -> Result<()> {
     Ok(())
 }
 
+fn tone_map_filter(
+    m: &V,
+    height: i64,
+    dimensions: &str,
+    gpu_frames: bool,
+    mode: Option<vaapi::Hdr>,
+) -> String {
+    match (gpu_frames, mode) {
+        (false, _) => hdr_filter(m, height, dimensions),
+        (true, Some(mode)) => vaapi::filter(dimensions, mode),
+        (true, None) => hdr::cuda_filter(dimensions),
+    }
+}
+
+#[test]
+fn nvenc_hdr_filters() {
+    let media = json!({"codec":"hevc","hdr":true,"color_transfer":"smpte2084"});
+    for (request, available, gpu) in [
+        (json!({}), true, true),
+        (json!({}), false, false),
+        (json!({"burnSub":0}), true, false),
+    ] {
+        let frames = use_gpu_frames(&request, &media, available);
+        assert_eq!(frames, gpu);
+        let chain = tone_map_filter(&media, 720, "w=1720:h=720", frames, None);
+        if gpu {
+            assert_eq!(
+                chain,
+                "tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0,scale_cuda=w=1720:h=720:format=nv12"
+            );
+        } else {
+            assert_eq!(chain, hdr_filter(&media, 720, "w=1720:h=720"));
+            assert_eq!(encoder_input("nvenc"), "format=yuv420p");
+        }
+    }
+}
+
+fn use_gpu_frames(v: &V, m: &V, gpu_hdr: bool) -> bool {
+    v["burnSub"].is_null()
+        && matches!(strval(&m["codec"]), "hevc" | "h264")
+        && (m["hdr"] != true || gpu_hdr)
+}
+
+#[test]
+fn hdr_frame_selection() {
+    for codec in ["hevc", "h264"] {
+        let media = json!({"codec": codec, "hdr": true});
+        assert!(use_gpu_frames(&json!({}), &media, true));
+        assert!(!use_gpu_frames(&json!({}), &media, false));
+        assert!(!use_gpu_frames(&json!({"burnSub":0}), &media, true));
+        assert!(use_gpu_frames(&json!({}), &json!({"codec":codec}), false));
+    }
+}
+
+fn stderr_tail(mut pipe: impl std::io::Read) -> String {
+    const LIMIT: usize = 4096;
+    let mut buf = [0; LIMIT];
+    let mut tail = Vec::new();
+    while let Ok(n) = pipe.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        tail.extend_from_slice(&buf[..n]);
+        tail.drain(..tail.len().saturating_sub(LIMIT));
+    }
+    String::from_utf8_lossy(&tail)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn bounded_stderr() {
+    let log = format!("{}\nVAProfile is not supported\n", "x".repeat(9000));
+    let tail = stderr_tail(log.as_bytes());
+    assert!(tail.len() <= 4096 && tail.ends_with("VAProfile is not supported"));
+}
+
+// Matroska reports SAR relative to the cropped rectangle. Decode the full
+// frame and undo both axis adjustments before passing SAR to the encoder.
+fn uncropped_sar(stream: &V) -> Option<(u64, u64)> {
+    let crop = stream["side_data_list"]
+        .as_array()?
+        .iter()
+        .find(|data| data["side_data_type"] == "Frame Cropping")?;
+    let w = stream["width"].as_u64()?;
+    let h = stream["height"].as_u64()?;
+    let edge = |key: &str| crop.get(key).map_or(Some(0), V::as_u64);
+    let cw = w
+        .checked_sub(edge("crop_left")?)?
+        .checked_sub(edge("crop_right")?)?;
+    let ch = h
+        .checked_sub(edge("crop_top")?)?
+        .checked_sub(edge("crop_bottom")?)?;
+    if (w, h) == (cw, ch) || cw == 0 || ch == 0 {
+        return None;
+    }
+    let (n, d) = stream["sample_aspect_ratio"].as_str()?.split_once(':')?;
+    let n = n.parse::<u64>().ok()?.checked_mul(h)?.checked_mul(cw)?;
+    let d = d.parse::<u64>().ok()?.checked_mul(ch)?.checked_mul(w)?;
+    if n == 0 || d == 0 {
+        return None;
+    }
+    let (mut a, mut b) = (n, d);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    Some((n / a, d / a))
+}
+
+fn probe_sar(path: &Path, stream: &str) -> Option<(u64, u64)> {
+    let raw = scan::run(Command::new("ffprobe").args([
+        "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", scan::FORMATS,
+        "-select_streams", stream, "-show_entries",
+        "stream=width,height,sample_aspect_ratio:stream_side_data=side_data_type,crop_top,crop_bottom,crop_left,crop_right",
+        "-of", "json",
+    ]).arg(path), 3).ok()?;
+    let info: V = serde_json::from_slice(&raw).ok()?;
+    uncropped_sar(&info["streams"][0])
+}
+
+fn video_filter(
+    cmd: &mut Command,
+    video: &str,
+    mut chain: String,
+    complex: bool,
+    sar: Option<(u64, u64)>,
+) {
+    if let Some((n, d)) = sar {
+        chain.push_str(&format!(",setsar={n}/{d}"));
+        // setsar otherwise rounds ratios with either term above 100.
+        if n.max(d) > 100 {
+            chain.push_str(":max=2147483647");
+        }
+    }
+    if complex {
+        chain.push_str("[out]");
+        cmd.args(["-filter_complex", &chain, "-map", "[out]"]);
+    } else {
+        cmd.args(["-map", video, "-vf", &chain]);
+    }
+}
+
+#[test]
+fn frame_cropping_sar() {
+    let mut stream = json!({"width":3840,"height":2160,"sample_aspect_ratio":"67:90",
+        "side_data_list":[{"side_data_type":"Frame Cropping","crop_top":276,"crop_bottom":276}]});
+    assert_eq!(uncropped_sar(&stream), Some((1, 1)));
+    stream = json!({"width":720,"height":576,"sample_aspect_ratio":"16:15"});
+    assert_eq!(uncropped_sar(&stream), None);
+    stream["side_data_list"] = json!([{"side_data_type":"Frame Cropping","crop_left":0}]);
+    assert_eq!(uncropped_sar(&stream), None);
+    stream["side_data_list"][0]["crop_left"] = json!(2);
+    stream["side_data_list"][0]["crop_right"] = json!(2);
+    assert_eq!(uncropped_sar(&stream), Some((716, 675)));
+    stream["side_data_list"][0]["crop_right"] = json!(720);
+    assert_eq!(uncropped_sar(&stream), None);
+}
+
+#[test]
+fn sar_filter_order() {
+    let args = |chain, complex, sar| {
+        let mut cmd = Command::new("ffmpeg");
+        video_filter(&mut cmd, "0:2", chain, complex, sar);
+        cmd.get_args()
+            .map(|arg| arg.to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for chain in [
+        vaapi::filter("w=1280:h=720", vaapi::Hdr::OpenCl),
+        hdr::cuda_filter("w=1280:h=720"),
+        "scale_qsv=format=nv12".to_owned(),
+    ] {
+        assert_eq!(args(chain.clone(), false, None)[3], chain);
+        assert_eq!(
+            args(chain.clone(), false, Some((1, 1))),
+            ["-map", "0:2", "-vf", &format!("{chain},setsar=1/1")]
+        );
+    }
+    let burn = "[0:2][0:s:0]overlay,scale=-2:720,format=yuv420p";
+    assert_eq!(
+        args(burn.into(), true, Some((716, 675))),
+        [
+            "-filter_complex",
+            &format!("{burn},setsar=716/675:max=2147483647[out]"),
+            "-map",
+            "[out]"
+        ]
+    );
+}
+
 pub(super) fn transcode(
     p: &Path,
     v: &V,
@@ -204,6 +395,18 @@ pub(super) fn transcode(
         "software"
     } else {
         &config.hardware
+    };
+    let caps = if !copy && hardware == "vaapi" {
+        *vaapi::CAPS
+    } else {
+        None
+    };
+    let hardware = if !copy && hardware == "vaapi" && caps.is_none() {
+        eprintln!("VAAPI 编码探测失败，使用软件转码");
+        s.info["fallback"] = json!(true);
+        "software"
+    } else {
+        hardware
     };
     s.info["mode"] = json!(if copy { "Direct Stream" } else { "HLS" });
     if !copy {
@@ -233,17 +436,15 @@ pub(super) fn transcode(
     }
     let start = v["offset"].as_f64().unwrap_or_default().max(0.);
     let mut cmd = Command::new("ffmpeg");
-    let gpu_frames = !copy
-        && !tone_map
-        && v["burnSub"].is_null()
-        && matches!(strval(&m["codec"]), "hevc" | "h264");
+    let vaapi_hdr = caps.map(|c| c.hdr);
+    let gpu_hdr = vaapi_hdr.is_some_and(|mode| mode != vaapi::Hdr::Software)
+        || (tone_map && hardware == "nvenc" && v["burnSub"].is_null() && *hdr::CUDA);
+    let gpu_frames = !copy && use_gpu_frames(v, m, gpu_hdr);
     if !copy && hardware == "vaapi" {
-        cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
-    }
-    if gpu_frames {
+        vaapi::device(&mut cmd, gpu_frames);
+    } else if gpu_frames {
         let device = match hardware {
             "nvenc" => "cuda",
-            "vaapi" => "vaapi",
             "qsv" => "qsv",
             _ => "",
         };
@@ -265,12 +466,15 @@ pub(super) fn transcode(
             "file",
             "-format_whitelist",
             scan::FORMATS,
-            "-i",
-        ])
-        .arg(p);
-    let video = m["videoIndex"]
+        ]);
+    if !copy {
+        cmd.args(["-apply_cropping", "none"]);
+    }
+    cmd.arg("-i").arg(p);
+    let stream = m["videoIndex"]
         .as_u64()
-        .map_or_else(|| "0:V:0".to_owned(), |idx| format!("0:{idx}"));
+        .map_or_else(|| "V:0".to_owned(), |idx| idx.to_string());
+    let video = format!("0:{stream}");
     if copy {
         cmd.args(["-map", &video, "-c:v", "copy"]);
         if fmp4 {
@@ -299,14 +503,15 @@ pub(super) fn transcode(
                     "-color_range",
                     "tv",
                 ]);
-                hdr_filter(m, height, &dimensions)
+                tone_map_filter(m, height, &dimensions, gpu_frames, vaapi_hdr)
             }
-            "vaapi" if gpu_frames => format!("scale_vaapi={dimensions}:format=nv12"),
+            "vaapi" if gpu_frames => vaapi::scale(&dimensions),
             "qsv" if gpu_frames => format!("scale_qsv={dimensions}:format=nv12"),
             "nvenc" if gpu_frames => format!("scale_cuda={dimensions}:format=nv12"),
             _ => format!("scale={dimensions},{input}"),
         };
-        if !v["burnSub"].is_null() {
+        let burn = !v["burnSub"].is_null();
+        let chain = if burn {
             let idx = v["burnSub"].as_u64().ok_or_else(|| bad("图形字幕不存在"))?;
             if !m["subs"].as_array().is_some_and(|tracks| {
                 tracks
@@ -316,20 +521,20 @@ pub(super) fn transcode(
                 return Err(bad("图形字幕不存在"));
             }
             let overlay = "overlay=eof_action=pass:repeatlast=0";
-            let graph = if tone_map {
+            if tone_map {
                 // Composite SDR subtitle graphics after mapping, at the output size.
                 format!(
-                    "[{video}]{scale}[sdr];[0:s:{idx}][sdr]scale2ref=w=iw:h=ih[sub][base];[base][sub]{overlay},{input}[out]"
+                    "[{video}]{scale}[sdr];[0:s:{idx}][sdr]scale2ref=w=iw:h=ih[sub][base];[base][sub]{overlay},{input}"
                 )
             } else {
-                format!("[{video}][0:s:{idx}]{overlay},{scale}[out]")
-            };
-            cmd.args(["-filter_complex", &graph, "-map", "[out]"]);
-        } else if tone_map {
-            cmd.args(["-map", &video, "-vf", &format!("{scale},{input}")]);
+                format!("[{video}][0:s:{idx}]{overlay},{scale}")
+            }
+        } else if tone_map && !gpu_frames {
+            format!("{scale},{input}")
         } else {
-            cmd.args(["-map", &video, "-vf", &scale]);
-        }
+            scale
+        };
+        video_filter(&mut cmd, &video, chain, burn, probe_sar(p, &stream));
 
         match hardware {
             "vaapi" => {
@@ -365,17 +570,9 @@ pub(super) fn transcode(
                 ]);
             }
         }
-        let kb = format!("{rate}k");
-        cmd.args([
-            "-b:v",
-            &kb,
-            "-maxrate",
-            &kb,
-            "-bufsize",
-            &format!("{}k", rate * 2),
-            "-force_key_frames",
-            "expr:gte(t,n_forced*2)",
-        ]);
+        let mode = caps.map_or(vaapi::Rate::Bitrate, |c| c.rate);
+        vaapi::rate_args(&mut cmd, mode, rate);
+        cmd.args(["-force_key_frames", "expr:gte(t,n_forced*2)"]);
     }
     cmd.args(["-map", &format!("0:a:{audio}?"), "-sn"]);
     if copy && copy_audio(&m["audio"][audio as usize]) {
@@ -414,8 +611,11 @@ pub(super) fn transcode(
             &format!("{generation}-%07d.{}", if fmp4 { "m4s" } else { "ts" }),
             "index.m3u8",
         ])
+        .stderr(Stdio::piped())
         .spawn()?,
     );
+    let stderr = s.child.as_mut().unwrap().stderr.take().unwrap();
+    s.stderr = Some(std::thread::spawn(move || stderr_tail(stderr)));
     s.offset = start;
     let progress = s.produced.clone();
     let stdout = s.child.as_mut().unwrap().stdout.take().unwrap();
@@ -443,7 +643,9 @@ pub(super) fn transcode(
             config: fallback,
         });
     }
-    if !copy {
+    if caps.is_some_and(|c| c.rate == vaapi::Rate::Cqp) {
+        s.info["bitrate"] = V::Null;
+    } else if !copy {
         s.info["bitrate"] = json!((rate + 160) * 1000);
     } else {
         s.info["bitrate"] = m["bitrate"].clone()

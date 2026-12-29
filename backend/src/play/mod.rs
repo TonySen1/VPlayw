@@ -31,6 +31,7 @@ struct Session {
     last: Instant,
     dir: Option<PathBuf>,
     child: Option<Child>,
+    stderr: Option<std::thread::JoinHandle<String>>,
     fallback: Option<Retry>,
     active: Arc<AtomicBool>,
     offset: f64,

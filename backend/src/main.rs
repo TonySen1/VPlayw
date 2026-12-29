@@ -1,9 +1,11 @@
 mod backup;
 mod browse;
 mod chapters;
+mod hdr;
 mod metadata;
 mod settings;
 mod trickplay;
+mod vaapi;
 use settings::Settings;
 mod api;
 mod play;

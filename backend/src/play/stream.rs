@@ -83,7 +83,9 @@ pub async fn stream(
     })
     .await??;
     if mime.is_some() {
-        for attempt in 0..188 {
+        // Allow slow NAS startup to complete before the client first-byte deadline.
+        let attempts = if manifest { 475 } else { 188 };
+        for attempt in 0..attempts {
             if !active.load(Ordering::Acquire) {
                 return Err(denied());
             }

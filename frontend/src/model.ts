@@ -124,7 +124,7 @@ export type Session = Artwork & {
   mode: string;
   encoder?: string;
   fallback?: boolean;
-  bitrate: number;
+  bitrate: number | null;
   title: string;
   device: string;
   pos: number;
@@ -322,6 +322,7 @@ export const defaults = {
   remember: false,
   time: "24",
   quality: "auto",
+  hdrDirect: false,
   fallback: true,
   speed: 1,
   volume: 80,

@@ -35,7 +35,7 @@ try {
       path: "/media/test.mp4",
       ext: "mp4",
       codec: "h264",
-      duration: 2872,
+      duration: lib === 1 ? 7200 : 2872,
       pos: i === 0 ? 1290 : 0,
       year: "2026",
       genre: "剧情,悬疑,历史,爱情,纪录,音乐,人文,喜剧",
@@ -242,7 +242,7 @@ try {
   await visible(".cinema .playerError");
   await click(".playerError button:text('关闭')");
   await shot("video");
-  assert.equal(await el(".timeReadout").textContent(), "21:30 / 47:52");
+  assert.equal(await el(".timeReadout").textContent(), "21:30 / 02:00:00");
   for (const width of [390, 320, 768]) {
     await resize(width, 844);
     const line = await page
@@ -281,11 +281,108 @@ try {
       (node) => node === document.activeElement,
     ),
   );
+  // Use a local video stream after the failed start fixture.
+  await el(".cinema video").evaluate((video) => {
+    const canvas = document.createElement("canvas");
+    canvas.getContext("2d").fillRect(0, 0, 10, 10);
+    video.srcObject = canvas.captureStream();
+  });
+  // Native text tracks live in a closed shadow tree. Check the compiled
+  // rules against the real video and its current controls state.
+  const expectCaptions = async (offset) => {
+    const styles = await el(".cinema video").evaluate((video) => {
+      const collect = (sheet) => [...sheet.cssRules].flatMap((rule) =>
+        rule instanceof CSSLayerBlockRule ? collect(rule) : [rule],
+      );
+      const rules = [...document.styleSheets].flatMap(collect);
+      const matching = (pseudo) => rules.filter((rule) =>
+        rule.selectorText?.endsWith(pseudo) &&
+        video.matches(rule.selectorText.slice(0, -pseudo.length)),
+      );
+      const cue = matching("::cue").find((rule) => rule.style.textShadow)?.style;
+      const tracks = matching("::-webkit-media-text-track-container");
+      return {
+        color: cue?.color,
+        background: cue?.backgroundColor,
+        shadow: cue?.textShadow,
+        radius: cue?.borderRadius,
+        transforms: tracks.map((rule) => rule.style.transform),
+        transition: tracks.find((rule) => rule.style.transition)?.style.transition,
+      };
+    });
+    assert.equal(styles.color, "rgb(255, 255, 255)");
+    assert.ok(["transparent", "rgba(0, 0, 0, 0)"].includes(styles.background));
+    assert.ok(!styles.radius);
+    assert.ok(styles.shadow.match(/rgb\(0, 0, 0\)/g)?.length >= 8);
+    assert.equal(styles.transforms.at(-1), `translateY(${offset}px)`);
+    assert.match(styles.transition, /transform 0\.32s/);
+  };
+  await expectCaptions(-76);
+  const expectQuiet = async () => {
+    await page.waitForTimeout(2500);
+    assert.equal(await page.locator(".cinema.quiet").count(), 0);
+    await el(".cinema.quiet").waitFor({ timeout: 1500 });
+    await expectCaptions(-20);
+    // A focusout fired after the fade must not wake the controls again.
+    await page.waitForTimeout(500);
+    assert.equal(
+      await el(".cinema .controls").evaluate((node) => getComputedStyle(node).opacity),
+      "0",
+    );
+    assert.equal(
+      await el(".cinema").evaluate((node) => getComputedStyle(node).cursor),
+      "none",
+    );
+  };
+  await click('.cinema [aria-label="播放"]');
+  await visible('.cinema [aria-label="暂停"]');
+  await expectQuiet();
+  await page.mouse.move(30, 40);
+  await visible(".cinema:not(.quiet)");
+  await click('[aria-label="全屏"]');
+  await visible(".cinema:fullscreen");
+  await expectQuiet();
+  await page.keyboard.press("Shift");
+  await visible(".cinema:not(.quiet)");
+  await page.keyboard.press("Tab");
+  await visible(".cinema:not(.quiet) :focus-visible");
+  await page.waitForTimeout(3300);
+  assert.equal(
+    await page.locator(".cinema:not(.quiet) :focus-visible").count(),
+    1,
+  );
+  await page.evaluate(() => document.exitFullscreen());
   await el(".cinema").evaluate((node) => {
     node.requestFullscreen = () => Promise.reject(new Error("fixture"));
   });
   await click('[aria-label="全屏"]');
   await visible(".notice:text('无法切换全屏')");
+  const track = await rect(".cinema .progressTrack");
+  const moveTo = (x) =>
+    page.mouse.move(Math.round(track.x + x), track.y + track.height / 2);
+  const previewTime = () =>
+    el(".timeline output").evaluate((node) => node.lastChild.textContent);
+  await moveTo(track.width - 16);
+  await visible(".timeline output");
+  const hovered = await previewTime();
+  await page.mouse.down();
+  try {
+    assert.equal(await el(".cinema .elapsed").textContent(), hovered);
+    assert.equal(await previewTime(), hovered);
+    for (const x of [1, track.width / 2, track.width - 16, track.width - 1]) {
+      await moveTo(x);
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(resolve)),
+      );
+      assert.equal(
+        await previewTime(),
+        await el(".cinema .elapsed").textContent(),
+      );
+    }
+  } finally {
+    await page.mouse.up();
+  }
+  console.log("PASS timeline hover, click and drag");
   await click(".playing button");
   await go("#/lib/2");
   await visible(".grid .music");
@@ -318,6 +415,19 @@ try {
     "PASS mobile search, navigation, settings, density, touch, timeline and music",
   );
   await resize(1440, 900);
+  await go("#/settings/web/quality");
+  const hdr = el('label:has-text("原画直传 HDR") input[name="hdrDirect"]');
+  assert.equal(await hdr.isChecked(), false);
+  for (const enabled of [true, false]) {
+    await hdr.click();
+    assert.equal(await hdr.isChecked(), enabled);
+    await click("button:text('保存修改')");
+    assert.equal(
+      await page.evaluate(() => JSON.parse(localStorage.getItem("vp.web")).hdrDirect),
+      enabled,
+    );
+  }
+  console.log("PASS mouse idle, fullscreen, keyboard focus and HDR preference");
   await go("#/settings/" + encodeURIComponent("管理 — 故障排除"));
   await visible(".diag.skeleton");
   await visible("dd:text('Linux')");

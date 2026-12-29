@@ -191,6 +191,34 @@ pub fn clean(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
+fn vaapi_mapping(mode: vaapi::Hdr) -> &'static str {
+    match mode {
+        vaapi::Hdr::OpenCl => "tonemap_opencl (BT.2390)",
+        vaapi::Hdr::Vaapi => "tonemap_vaapi",
+        vaapi::Hdr::Software => "HDR 软件映射",
+    }
+}
+
+fn nvenc_mapping(cuda: bool) -> &'static str {
+    if cuda {
+        "tonemap_cuda (BT.2390)"
+    } else {
+        "HDR 软件映射"
+    }
+}
+
+#[test]
+fn hdr_diagnostics() {
+    assert_eq!(
+        vaapi_mapping(vaapi::Hdr::OpenCl),
+        "tonemap_opencl (BT.2390)"
+    );
+    assert_eq!(vaapi_mapping(vaapi::Hdr::Vaapi), "tonemap_vaapi");
+    assert_eq!(vaapi_mapping(vaapi::Hdr::Software), "HDR 软件映射");
+    assert_eq!(nvenc_mapping(true), "tonemap_cuda (BT.2390)");
+    assert_eq!(nvenc_mapping(false), "HDR 软件映射");
+}
+
 pub fn probe(out: &mut V) {
     out["gpu"] = json!(
         scan::run(
@@ -202,15 +230,9 @@ pub fn probe(out: &mut V) {
         .unwrap_or_else(|| "未检测到 NVIDIA GPU".into())
     );
     let mut encoders = vec!["CPU"];
-    for name in ["h264_nvenc", "h264_qsv", "h264_vaapi"] {
+    for name in ["h264_nvenc", "h264_qsv"] {
         let mut cmd = Command::new("ffmpeg");
-        if name.ends_with("vaapi") {
-            cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
-        }
         cmd.args(["-f", "lavfi", "-i", "color=size=320x240"]);
-        if name.ends_with("vaapi") {
-            cmd.args(["-vf", "format=nv12,hwupload"]);
-        }
         if scan::run(
             cmd.args(["-frames:v", "1", "-c:v", name, "-f", "null", "-"]),
             5,
@@ -218,7 +240,17 @@ pub fn probe(out: &mut V) {
         .is_ok()
         {
             encoders.push(name);
+            if name == "h264_nvenc" {
+                encoders.push(nvenc_mapping(*hdr::CUDA));
+            }
         }
+    }
+    if let Some(caps) = *vaapi::CAPS {
+        encoders.push(match caps.rate {
+            vaapi::Rate::Bitrate => "h264_vaapi (码率控制)",
+            vaapi::Rate::Cqp => "h264_vaapi (仅 CQP)",
+        });
+        encoders.push(vaapi_mapping(caps.hdr));
     }
     out["encoders"] = json!(encoders.join(" · "));
 }

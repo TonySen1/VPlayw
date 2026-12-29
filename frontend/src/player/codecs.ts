@@ -1,4 +1,4 @@
-import { streamQualities, type Media } from "../model.ts";
+import { defaults, streamQualities, type Media } from "../model.ts";
 
 export function hevcCodec(m: Pick<Media, "videoProfile" | "pix_fmt" | "hdr">) {
   return /main\s*10/i.test(m.videoProfile ?? "") ||
@@ -30,21 +30,23 @@ export function initialQuality(
   preferred: string,
   fallback: string,
   sub: number,
+  hdrDirect = defaults.hdrDirect,
 ) {
   if (m.kind === "music" || m.kind === "photo") return "direct";
   if (preferred !== "auto" && preferred !== "direct") return preferred;
-  if (!canDirect(m)) return fallback;
+  if (!canDirect(m, hdrDirect)) return fallback;
   return m.subs[sub]?.bitmap ? "original" : "direct";
 }
 
 export function canDirect(
   m: Media,
+  hdrDirect = defaults.hdrDirect,
   hdrDisplay = hdrDisplaySupported,
   supports = (mime: string) =>
     !!document.createElement("video").canPlayType(mime),
 ) {
   if (m.kind === "music" || m.kind === "photo") return true;
-  if (m.hdr && !hdrDisplay()) return false;
+  if (m.hdr && !hdrDirect && !hdrDisplay()) return false;
   if (!["mp4", "m4v", "webm"].includes(m.ext)) return false;
   const mime = m.ext === "webm" ? "video/webm" : "video/mp4";
   const codecs: Record<string, string> = {

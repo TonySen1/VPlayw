@@ -82,7 +82,7 @@ export default function Player({
     restoredSubtitle(m, prefs.subtitleLanguage),
   );
   const [quality, setQuality] = useState(() =>
-    initialQuality(m, prefs.quality, defaultQuality, sub),
+    initialQuality(m, prefs.quality, defaultQuality, sub, prefs.hdrDirect),
   );
   const [error, fail] = useState(""),
     [settings, show] = useState(false);
@@ -174,12 +174,21 @@ export default function Player({
       "focusin",
       "focusout",
     ];
-    const wake = () => {
+    const wake = (event?: Event) => {
+      // Hiding the controls blurs the last mouse-clicked button.
+      if (event?.type === "focusout" && box.current?.classList.contains("quiet"))
+        return;
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         hide(false);
         clearTimeout(timer);
+        const active = document.activeElement;
+        const keyboardFocused =
+          active &&
+          active !== video.current &&
+          box.current?.contains(active) &&
+          active.matches(":focus-visible");
         if (
           !music &&
           !photo &&
@@ -187,7 +196,7 @@ export default function Player({
           !settings &&
           !chapterOpen &&
           !error &&
-          !box.current?.contains(document.activeElement)
+          !keyboardFocused
         ) {
           timer = window.setTimeout(() => hide(true), 3000);
         }
@@ -282,7 +291,10 @@ export default function Player({
     const v = video.current;
     if (!v) return;
 
-    if (v.paused) void v.play().catch(() => fail("无法播放，请尝试其他画质"));
+    if (v.paused)
+      void v.play().catch((error) => {
+        if (error?.name !== "AbortError") fail("无法播放，请尝试其他画质");
+      });
     else {
       v.pause();
       pause(true);
@@ -390,10 +402,10 @@ export default function Player({
         Hls = (await import("hls.js")).default;
         if (dead) return;
       }
-      const hdrDisplay = hdrDisplaySupported();
+      const allowHdrDirect = prefs.hdrDirect || hdrDisplaySupported();
       const hevc =
         !software &&
-        (!m.hdr || hdrDisplay) &&
+        (!m.hdr || allowHdrDirect) &&
         quality === "original" &&
         burnSub === undefined &&
         m.codec === "hevc" &&
@@ -407,7 +419,7 @@ export default function Player({
         offset,
         burnSub,
         hevc,
-        hdrDisplay,
+        hdrDisplay: allowHdrDirect,
         software,
         previous: previous || undefined,
       });
@@ -492,17 +504,19 @@ export default function Player({
           watchdog = window.setTimeout(() => {
             if (v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
               recover("起播超时，请切换画质或重试");
-          }, 20000);
+          }, 90000);
         }
         const ready = () => {
           if (dead) return;
           applySound();
           if (direct) v.currentTime = offset;
-          void v.play().catch(() => pause(true));
+          void v.play().catch((error) => {
+            if (!dead && error?.name !== "AbortError") pause(true);
+          });
         };
         v.onloadedmetadata = ready;
         v.onerror = () => {
-          if (dead) return;
+          if (dead || hls) return;
           if (direct && !music && prefs.fallback) {
             notify("直接播放失败，已切换原画质（自动直传/转码）");
             restart(pos.current);
@@ -510,7 +524,23 @@ export default function Player({
           } else recover("无法解码，请在设置中切换画质");
         };
         if (Hls?.isSupported()) {
+          let networkRetries = 0;
+          let mediaRetries = 0;
+          const defaults = Hls.DefaultConfig;
+          const slowLoad = (
+            policy: typeof defaults.fragLoadPolicy,
+            maxLoadTimeMs: number,
+          ) => ({
+            default: {
+              ...policy.default,
+              maxTimeToFirstByteMs: 45000,
+              maxLoadTimeMs,
+            },
+          });
           hls = new Hls({
+            manifestLoadPolicy: slowLoad(defaults.manifestLoadPolicy, 60000),
+            playlistLoadPolicy: slowLoad(defaults.playlistLoadPolicy, 60000),
+            fragLoadPolicy: slowLoad(defaults.fragLoadPolicy, 150000),
             startPosition: 0,
             initialLiveManifestSize: 1,
             startFragPrefetch: true,
@@ -524,7 +554,20 @@ export default function Player({
           });
 
           hls.on(Hls.Events.ERROR, (_, data) => {
-            if (data.fatal) recover("转码中断，请切换画质或重试");
+            if (!data.fatal || dead || retrying || !hls || !Hls) return;
+            if (
+              data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+              networkRetries++ < 2
+            ) {
+              // startLoad alone cannot fetch a missing initial manifest.
+              if (!hls.levels.length) hls.loadSource(src.url);
+              hls.startLoad();
+            } else if (
+              data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+              mediaRetries++ < 2
+            ) {
+              hls.recoverMediaError();
+            } else recover("转码中断，请切换画质或重试");
           });
           hls.loadSource(src.url);
           hls.attachMedia(v);
@@ -549,7 +592,7 @@ export default function Player({
         v.load();
       }
     };
-  }, [m.id, quality, audio, offset, burnSub, software, attempt]);
+  }, [m.id, quality, audio, offset, burnSub, software, attempt, prefs.hdrDirect]);
   useEffect(() => {
     const v = video.current;
     if (!v || sub < 0 || burnSub !== undefined) return;
@@ -900,7 +943,7 @@ export default function Player({
                 }
               }}
             >
-              {playerQualities(quality, canDirect(m)).map((q) => (
+              {playerQualities(quality, canDirect(m, prefs.hdrDirect)).map((q) => (
                 <option value={q} key={q}>
                   {q === "direct"
                     ? "直接播放"

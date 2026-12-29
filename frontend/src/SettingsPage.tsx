@@ -42,6 +42,11 @@ const options: Record<string, Option[]> = {
       "自动模式优先使用浏览器直接播放。",
       ["auto", "direct", ...streamQualities],
     ],
+    [
+      "hdrDirect",
+      "原画直传 HDR",
+      "默认关闭，SDR 屏幕优先由服务器做 HDR 色调映射；开启后允许浏览器直传 HDR 原画以降低服务器负载。",
+    ],
     ["fallback", "自动回退转码", "直接播放失败时尝试 HLS。"],
   ],
   播放器: [
@@ -484,7 +489,9 @@ function ActivityPanel({ save }: { save: Save }) {
             <div className="sessionLine">
               <small>
                 {clock(s.pos || 0)} / {clock(s.duration || 0)} ·{" "}
-                {(s.bitrate / 1e6).toFixed(2)} Mbps
+                {s.bitrate === null && s.encoder === "VAAPI"
+                  ? "CQP"
+                  : `${((s.bitrate ?? 0) / 1e6).toFixed(2)} Mbps`}
               </small>
               <button
                 className="secondary"
